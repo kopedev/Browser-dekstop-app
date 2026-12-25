@@ -259,19 +259,19 @@ public class MainActivity extends Activity {
                 Toast.makeText(MainActivity.this, "Sertifikat HTTPS tidak valid. Koneksi dibatalkan.", Toast.LENGTH_LONG).show();
             }
         });
-        web.setDownloadListener((url, ua, disposition, mime, length) -> {
-            if (!url.startsWith("https://")) {
+        web.setDownloadListener((fileUrl, ua, disposition, mime, length) -> {
+            if (!fileUrl.startsWith("https://")) {
                 Toast.makeText(this, "Download hanya diizinkan melalui HTTPS.", Toast.LENGTH_LONG).show();
                 return;
             }
-            String name = URLUtil.guessFileName(url, disposition, mime);
+            String name = URLUtil.guessFileName(fileUrl, disposition, mime);
             if (isRiskyFile(name, mime)) {
                 Toast.makeText(this, "Diblokir, jenis file berisiko: " + name, Toast.LENGTH_LONG).show();
                 return;
             }
             new AlertDialog.Builder(this).setTitle("Unduh file ini?")
-                .setMessage(name + "\n\nDari: " + Uri.parse(url).getHost())
-                .setPositiveButton("Unduh", (d, w) -> startDownload(url, ua, name, mime))
+                .setMessage(name + "\n\nDari: " + Uri.parse(fileUrl).getHost())
+                .setPositiveButton("Unduh", (d, w) -> startDownload(fileUrl, ua, name, mime))
                 .setNegativeButton("Batal", null).show();
         });
 
