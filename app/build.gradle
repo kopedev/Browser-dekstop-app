@@ -1,0 +1,30 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.kopedigital.desktopbrowser'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.kopedigital.desktopbrowser'
+        minSdk 23
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+    }
+
+    // This produces a release-variant APK signed with the standard debug key
+    // only for personal testing. Do NOT submit this signature to an app store.
+    buildTypes {
+        release {
+            signingConfig signingConfigs.debug
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
