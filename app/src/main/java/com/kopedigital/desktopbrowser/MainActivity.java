@@ -32,6 +32,15 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Locale;
+import android.content.SharedPreferences;
+import java.nio.charset.StandardCharsets;
+import android.app.Dialog;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.view.MotionEvent;
+import android.view.Window;
+import android.widget.HorizontalScrollView;
+import android.widget.ScrollView;
 import android.widget.PopupMenu;
 import android.print.PrintManager;
 import android.webkit.WebStorage;
@@ -55,8 +64,11 @@ public class MainActivity extends Activity {
     private TextView status;
     private final ArrayList<WebView> tabs = new ArrayList<>();
     private int activeTab = 0;
-    private static final String HOME = "file:///android_asset/home.html";
-    private boolean desktop = true;
+    private static final String HOME = "https://home.kope.invalid/";
+    private LinearLayout chrome, strip;
+    private TextView fab;
+    private ConnectionEngine engine;
+    private int[] cut = new int[4];
     private LinearLayout findRow;
     private static final String DESKTOP_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
@@ -77,8 +89,21 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         getWindow().setStatusBarColor(Color.rgb(15, 23, 42));
         getWindow().setNavigationBarColor(Color.rgb(15, 23, 42));
+        engine = new ConnectionEngine(this);
         buildUi();
         addTab(HOME);
+        AppFiles.checkUpdate(this);
+        engine.start(() -> {
+            if (!tabs.isEmpty() && failed.containsKey(current())) {
+                WebView web = current();
+                failed.remove(web);
+                web.reload();
+            }
+        });
+        String need = Build.VERSION.SDK_INT >= 33 ? android.Manifest.permission.POST_NOTIFICATIONS
+            : Build.VERSION.SDK_INT < 29 ? android.Manifest.permission.WRITE_EXTERNAL_STORAGE : null;
+        if (need != null && checkSelfPermission(need) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{need}, 3);
     }
 
     private int dp(float v) {
@@ -104,7 +129,11 @@ public class MainActivity extends Activity {
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.rgb(15, 23, 42));
-        setContentView(root);
+        FrameLayout frame = new FrameLayout(this);
+        frame.addView(root, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(frame);
+        frame.setFilterTouchesWhenObscured(true);
+        if (Build.VERSION.SDK_INT >= 31) getWindow().setHideOverlayWindows(true);
         if (Build.VERSION.SDK_INT >= 28) {
             WindowManager.LayoutParams lp = getWindow().getAttributes();
             lp.layoutInDisplayCutoutMode = Build.VERSION.SDK_INT >= 30
@@ -112,43 +141,58 @@ public class MainActivity extends Activity {
                 : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             getWindow().setAttributes(lp);
         }
-        // Layar penuh sampai area notch; isi diberi jarak agar tidak tertutup kamera/keyboard.
-        root.setOnApplyWindowInsetsListener((v, insets) -> {
+        frame.setOnApplyWindowInsetsListener((v, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
-                android.graphics.Insets i = insets.getInsets(
-                    WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
-                v.setPadding(i.left, i.top, i.right, i.bottom);
+                android.graphics.Insets i = insets.getInsets(WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                cut = new int[]{i.left, i.top, i.right, i.bottom};
+                layoutNotch();
                 return WindowInsets.CONSUMED;
             }
-            int left = 0, up = 0, right = 0;
+            cut = new int[]{0, 0, 0, insets.getSystemWindowInsetBottom()};
             if (Build.VERSION.SDK_INT >= 28 && insets.getDisplayCutout() != null) {
-                left = insets.getDisplayCutout().getSafeInsetLeft();
-                up = insets.getDisplayCutout().getSafeInsetTop();
-                right = insets.getDisplayCutout().getSafeInsetRight();
+                cut[0] = insets.getDisplayCutout().getSafeInsetLeft();
+                cut[2] = insets.getDisplayCutout().getSafeInsetRight();
             }
-            v.setPadding(left, up, right, insets.getSystemWindowInsetBottom());
+            layoutNotch();
             return insets.consumeSystemWindowInsets();
         });
         immersive();
-        LinearLayout top = new LinearLayout(this);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-        Button home = button("⌂"), menu = button("⋮");
-        home.setTextSize(20); menu.setTextSize(20);
+        chrome = new LinearLayout(this);
+        chrome.setOrientation(LinearLayout.VERTICAL);
+        strip = new LinearLayout(this);
+        HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.addView(strip);
+        LinearLayout head = new LinearLayout(this);
+        head.addView(scroll, new LinearLayout.LayoutParams(0, dp(36), 1));
+        flat(head, "—", () -> moveTaskToBack(true));
+        flat(head, "□", this::toggleBar);
+        flat(head, "✕", this::finish);
+        chrome.addView(head);
+        LinearLayout bar = new LinearLayout(this);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        flat(bar, "⌂", () -> current().loadUrl(HOME));
+        flat(bar, "←", () -> current().goBack());
+        flat(bar, "→", () -> current().goForward());
         status = text("", 13, Color.WHITE);
+        status.setGravity(Gravity.CENTER);
         address = field("Cari atau ketik alamat web");
+        address.setBackground(null);
         address.setImeOptions(EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-        top.addView(home, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        top.addView(status, new LinearLayout.LayoutParams(dp(24), dp(48)));
-        top.addView(address, new LinearLayout.LayoutParams(0, dp(48), 1));
-        top.addView(menu, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        root.addView(top);
-        home.setOnClickListener(v -> current().loadUrl(HOME));
-        menu.setOnClickListener(v -> showMenu(v));
         address.setOnEditorActionListener((v, action, event) -> {
             if (action != EditorInfo.IME_ACTION_GO) return false;
             navigateFromAddress();
             return true;
         });
+        LinearLayout pill = new LinearLayout(this);
+        pill.setBackground(round(Color.rgb(12, 26, 58), 20));
+        pill.addView(status, new LinearLayout.LayoutParams(dp(32), dp(38)));
+        pill.addView(address, new LinearLayout.LayoutParams(0, dp(38), 1));
+        bar.addView(pill, new LinearLayout.LayoutParams(0, dp(38), 1));
+        flat(bar, "☆", () -> menuAction(2));
+        flat(bar, "⭳", () -> menuAction(5));
+        chrome.addView(bar);
+        root.addView(chrome);
+        addFab(frame);
         findRow = new LinearLayout(this);
         EditText query = field("Cari di halaman");
         Button next = button("▼"), close = button("✕");
@@ -201,7 +245,7 @@ public class MainActivity extends Activity {
         return e;
     }
 
-    private boolean isHome(String link) { return link != null && link.startsWith("file:///android_asset/"); }
+    private boolean isHome(String link) { return link != null && link.startsWith(HOME); }
     private String shown(String link) { return link == null || isHome(link) ? "" : link; }
 
     private WebView current() {
@@ -227,13 +271,14 @@ public class MainActivity extends Activity {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
             s.setSafeBrowsingEnabled(true);
         }
-        s.setUserAgentString(desktop ? DESKTOP_UA : null);
+        
         s.setGeolocationEnabled(false);
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
 
         web.setBackgroundColor(Color.WHITE);
         web.setWebChromeClient(new WebChromeClient() {
+            @Override public void onReceivedTitle(WebView w, String t) { renderTabs(); }
             @Override public boolean onShowFileChooser(WebView w, ValueCallback<Uri[]> cb, FileChooserParams params) {
                 if (fileCallback != null) fileCallback.onReceiveValue(null);
                 fileCallback = cb;
@@ -255,6 +300,7 @@ public class MainActivity extends Activity {
                 v.setBackgroundColor(Color.BLACK);
                 ((ViewGroup) getWindow().getDecorView()).addView(v, new FrameLayout.LayoutParams(-1, -1));
                 root.setVisibility(View.GONE);
+                fab.setVisibility(View.GONE);
                 immersive();
             }
             @Override public void onHideCustomView() { exitFullscreen(); }
@@ -267,34 +313,38 @@ public class MainActivity extends Activity {
                 return handleNavigation(url);
             }
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                if (!isHome(url)) engine.started(view);
                 if (!url.equals(failed.get(view))) failed.remove(view);
                 if (view == current()) {
                     address.setText(shown(url));
                     status.setText("…");
+                    layoutNotch();
                 }
             }
             @Override public void onPageCommitVisible(WebView view, String url) {
-                if (desktop && !isHome(url)) view.evaluateJavascript(DESKTOP_VIEWPORT_JS, null);
+                if (on("desktop") && !isHome(url)) view.evaluateJavascript(DESKTOP_VIEWPORT_JS, null);
             }
             @Override public void onPageFinished(WebView view, String url) {
-                if (desktop && !isHome(url)) view.evaluateJavascript(DESKTOP_VIEWPORT_JS, null);
+                engine.finished(view);
+                if (on("desktop") && !isHome(url)) view.evaluateJavascript(DESKTOP_VIEWPORT_JS, null);
                 if (view == current()) {
                     address.setText(shown(url));
                     updateStatus(view, url);
-                    if (!url.equals(failed.get(view))) saveHistory(url);
+                    if (!isHome(url) && !url.equals(failed.get(view))) saveHistory(url);
                 }
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame()) failed.put(view, request.getUrl().toString());
+                if (request.isForMainFrame()) { engine.failed(); failed.put(view, request.getUrl().toString()); }
             }
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                if (!request.isForMainFrame() && isAdHost(request.getUrl().getHost()))
+                if ("home.kope.invalid".equals(request.getUrl().getHost())) return local(request.getUrl().getPath());
+                if (on("ads") && !request.isForMainFrame() && isAdHost(request.getUrl().getHost()))
                     return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
                 return null;
             }
             @android.annotation.TargetApi(27)
             @Override public void onSafeBrowsingHit(WebView view, WebResourceRequest request, int threatType, SafeBrowsingResponse callback) {
-                if (request.isForMainFrame()) failed.put(view, request.getUrl().toString());
+                if (request.isForMainFrame()) { engine.failed(); failed.put(view, request.getUrl().toString()); }
                 callback.backToSafety(false);
                 Toast.makeText(MainActivity.this, "Situs berbahaya diblokir.", Toast.LENGTH_LONG).show();
             }
@@ -310,7 +360,7 @@ public class MainActivity extends Activity {
                 return;
             }
             String name = URLUtil.guessFileName(fileUrl, disposition, mime);
-            if (isRiskyFile(name, mime)) {
+            if (on("risky") && isRiskyFile(name, mime)) {
                 Toast.makeText(this, "Diblokir, jenis file berisiko: " + name, Toast.LENGTH_LONG).show();
                 return;
             }
@@ -320,9 +370,11 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Batal", null).show();
         });
 
+        apply(web);
         tabs.add(web);
         activeTab = tabs.size() - 1;
         root.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
+        renderTabs();
         for (int i = 0; i < tabs.size() - 1; i++) tabs.get(i).setVisibility(View.GONE);
         web.setVisibility(View.VISIBLE);
         web.loadUrl(url);
@@ -385,6 +437,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean handleNavigation(String url) {
+        if (url.startsWith("kope://")) return kope(url);
         if (url.startsWith("https://")) return false;
         if (url.startsWith("http://")) {
             Toast.makeText(this, "Koneksi HTTP tidak aman diblokir. Gunakan HTTPS.", Toast.LENGTH_LONG).show();
@@ -409,7 +462,7 @@ public class MainActivity extends Activity {
         if (value.isEmpty()) return;
         String url;
         if (value.matches("(?i)^https?://.*")) url = value;
-        else if (value.contains(" ") || !value.contains(".")) url = "https://www.google.com/search?q=" + Uri.encode(value);
+        else if (value.contains(" ") || !value.contains(".")) url = "https://www.google.com/search?" + (on("safe") ? "safe=active&" : "") + "q=" + Uri.encode(value);
         else url = "https://" + value;
         if (!url.startsWith("https://")) {
             Toast.makeText(this, "Kope hanya membuka alamat HTTPS.", Toast.LENGTH_LONG).show();
@@ -440,7 +493,7 @@ public class MainActivity extends Activity {
         activeTab = index;
         current().setVisibility(View.VISIBLE);
         address.setText(shown(current().getUrl()));
-        updateStatus(current(), current().getUrl());
+        updateStatus(current(), current().getUrl()); renderTabs(); layoutNotch();
     }
 
     private void closeCurrentTab() {
@@ -456,7 +509,7 @@ public class MainActivity extends Activity {
         activeTab = Math.max(0, activeTab - 1);
         current().setVisibility(View.VISIBLE);
         address.setText(shown(current().getUrl()));
-        updateStatus(current(), current().getUrl());
+        updateStatus(current(), current().getUrl()); renderTabs(); layoutNotch();
     }
 
     private void saveBookmark() {
@@ -475,52 +528,269 @@ public class MainActivity extends Activity {
         p.edit().putString("history", url + "\n" + old).apply();
     }
 
-    private void showMenu(View anchor) {
-        PopupMenu menu = new PopupMenu(this, anchor);
-        String[] items = {"Tab baru", "Tab terbuka (" + tabs.size() + ")", "Maju", "Muat ulang",
-            "Bookmark halaman ini", "Bookmark", "Riwayat", "Unduhan", "Terjemahkan", "Cari di halaman",
-            "Bagikan", "Cetak / Simpan PDF", "Situs desktop", "Hapus data penjelajahan"};
-        for (int i = 0; i < items.length; i++) menu.getMenu().add(0, i, i, items[i]);
-        menu.getMenu().findItem(12).setCheckable(true).setChecked(desktop);
-        menu.setOnMenuItemClickListener(item -> { menuAction(item.getItemId()); return true; });
-        menu.show();
+    @Override protected void onResume() {
+        super.onResume();
+        for (WebView web : tabs) engine.apply(web);
+    }
+
+    // Saat memori menipis, lepas cadangan render; cache dan sesi tetap disimpan.
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_RUNNING_LOW)
+            for (WebView web : tabs) web.getSettings().setOffscreenPreRaster(false);
+    }
+
+    // Anti-tapjacking: tolak sentuhan saat jendela lain menimpa titik yang disentuh.
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        if ((event.getFlags() & MotionEvent.FLAG_WINDOW_IS_OBSCURED) != 0) {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN)
+                Toast.makeText(this, "Overlay terdeteksi. Tutup aplikasi mengambang dulu.", Toast.LENGTH_LONG).show();
+            return true;
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
+    private SharedPreferences prefs() { return getSharedPreferences("kopecache", MODE_PRIVATE); }
+    private boolean on(String k) { return prefs().getBoolean(k, !(k.equals("cookie3") || k.equals("dark"))); }
+
+    private GradientDrawable round(int color, int radius) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(radius));
+        return g;
+    }
+
+    private void flat(LinearLayout parent, String label, Runnable action) {
+        TextView t = text(label, 18, Color.WHITE);
+        t.setGravity(Gravity.CENTER);
+        t.setOnClickListener(v -> action.run());
+        parent.addView(t, new LinearLayout.LayoutParams(dp(40), dp(36)));
+    }
+
+    private void toggleBar() { chrome.setVisibility(chrome.getVisibility() == View.GONE ? View.VISIBLE : View.GONE); }
+
+    private void layoutNotch() {
+        if (chrome == null || findRow == null) return;
+        boolean pad = !on("edge") && !tabs.isEmpty() && !isHome(current().getUrl());
+        root.setPadding(pad ? cut[0] : 0, cut[1], pad ? cut[2] : 0, cut[3]);
+        chrome.setPadding(pad ? 0 : cut[0], 0, pad ? 0 : cut[2], 0);
+        findRow.setPadding(pad ? 0 : cut[0], 0, pad ? 0 : cut[2], 0);
+    }
+
+    private void renderTabs() {
+        if (strip == null) return;
+        strip.removeAllViews();
+        for (int i = 0; i < tabs.size(); i++) {
+            final int n = i;
+            WebView w = tabs.get(i);
+            String title = w.getTitle() == null || w.getTitle().isEmpty() ? "Tab baru" : w.getTitle();
+            LinearLayout chip = new LinearLayout(this);
+            chip.setBackground(round(w == current() ? Color.rgb(22, 60, 130) : Color.rgb(12, 20, 40), 10));
+            TextView name = text(title.length() > 18 ? title.substring(0, 18) + "…" : title, 12, Color.WHITE);
+            name.setGravity(Gravity.CENTER_VERTICAL);
+            name.setPadding(dp(12), 0, 0, 0);
+            name.setOnClickListener(v -> switchTab(n));
+            chip.addView(name, new LinearLayout.LayoutParams(-2, dp(36)));
+            flat(chip, "×", () -> { switchTab(n); closeCurrentTab(); });
+            strip.addView(chip);
+        }
+        flat(strip, "+", () -> addTab(HOME));
+        engine.tabs(tabs);
+    }
+
+    private void addFab(FrameLayout frame) {
+        fab = text("⋮", 26, Color.WHITE);
+        fab.setGravity(Gravity.CENTER);
+        frame.addView(fab, new FrameLayout.LayoutParams(dp(46), dp(46)));
+        styleFab();
+        float[] from = new float[4];
+        fab.setOnTouchListener((v, e) -> {
+            float x = e.getRawX(), y = e.getRawY();
+            int act = e.getActionMasked();
+            if (act == MotionEvent.ACTION_DOWN) {
+                from[0] = x; from[1] = y; from[2] = v.getX(); from[3] = v.getY();
+                v.setTag(null);
+            } else if (act == MotionEvent.ACTION_MOVE && (v.getTag() != null || Math.hypot(x - from[0], y - from[1]) > dp(10))) {
+                v.setTag(true);
+                v.setX(Math.max(0, Math.min(frame.getWidth() - v.getWidth(), from[2] + x - from[0])));
+                v.setY(Math.max(0, Math.min(frame.getHeight() - v.getHeight(), from[3] + y - from[1])));
+            } else if (act == MotionEvent.ACTION_UP) {
+                if (v.getTag() == null) showMenu();
+                else prefs().edit().putFloat("fx", v.getX()).putFloat("fy", v.getY()).apply();
+            }
+            return true;
+        });
+        frame.post(() -> {
+            fab.setX(Math.min(prefs().getFloat("fx", frame.getWidth() - dp(64)), frame.getWidth() - dp(46)));
+            fab.setY(Math.min(prefs().getFloat("fy", dp(92)), frame.getHeight() - dp(46)));
+        });
+    }
+
+    private void styleFab() {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        int a = prefs().getInt("alpha", 60) * 255 / 100;
+        g.setColor(Color.argb(a, 10, 40, 110));
+        g.setStroke(dp(1), Color.argb(a, 80, 170, 255));
+        fab.setBackground(g);
+    }
+
+    private void showMenu() {
+        String[] items = {"＋  Tab baru", "▣  Tab terbuka (" + tabs.size() + ")", "☆  Simpan bookmark", "★  Bookmark",
+            "🕘  Riwayat", "⭳  Unduhan", "文  Terjemahkan", "🔍  Cari di halaman", "↗  Bagikan", "🖨  Cetak / PDF",
+            "↻  Muat ulang", "⛶  Sembunyikan / tampilkan bar", "⚙  Pengaturan"};
+        Dialog d = new Dialog(this);
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setBackground(round(Color.rgb(11, 22, 48), 18));
+        for (int i = 0; i < items.length; i++) {
+            final int id = i;
+            TextView t = text(items[i], 15, Color.WHITE);
+            t.setPadding(dp(18), dp(11), dp(18), dp(11));
+            t.setOnClickListener(v -> { d.dismiss(); menuAction(id); });
+            list.addView(t, new LinearLayout.LayoutParams(dp(270), -2));
+        }
+        ScrollView sv = new ScrollView(this);
+        sv.addView(list);
+        d.setContentView(sv);
+        d.getWindow().setBackgroundDrawable(new ColorDrawable(0));
+        d.getWindow().setGravity(Gravity.END);
+        d.show();
     }
 
     private void menuAction(int id) {
         WebView web = current();
         String link = web.getUrl();
-        if ((id == 4 || id == 8 || id == 10) && (link == null || !link.startsWith("https://"))) {
+        if ((id == 2 || id == 6 || id == 8) && (link == null || isHome(link) || !link.startsWith("https://"))) {
             Toast.makeText(this, "Buka halaman web dulu.", Toast.LENGTH_SHORT).show();
             return;
         }
         switch (id) {
             case 0: addTab(HOME); break;
             case 1: showTabs(); break;
-            case 2: web.goForward(); break;
-            case 3: failed.remove(web); web.reload(); break;
-            case 4: saveBookmark(); break;
-            case 5: showSaved("bookmarks", "Bookmark"); break;
-            case 6: showSaved("history", "Riwayat"); break;
-            case 7:
+            case 2: saveBookmark(); break;
+            case 3: showSaved("bookmarks", "Bookmark"); break;
+            case 4: showSaved("history", "Riwayat"); break;
+            case 5:
                 try { startActivity(new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)); }
                 catch (Exception e) { Toast.makeText(this, "Buka aplikasi Unduhan di HP.", Toast.LENGTH_SHORT).show(); }
                 break;
-            case 8: web.loadUrl("https://translate.google.com/translate?sl=auto&tl=id&u=" + Uri.encode(link)); break;
-            case 9: findRow.setVisibility(View.VISIBLE); break;
-            case 10:
+            case 6: web.loadUrl("https://translate.google.com/translate?sl=auto&tl=id&u=" + Uri.encode(link)); break;
+            case 7: findRow.setVisibility(View.VISIBLE); break;
+            case 8:
                 startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain")
                     .putExtra(Intent.EXTRA_TEXT, link), "Bagikan"));
                 break;
-            case 11:
+            case 9:
                 ((PrintManager) getSystemService(PRINT_SERVICE)).print("Kope", web.createPrintDocumentAdapter("Kope"), null);
                 break;
-            case 12:
-                desktop = !desktop;
-                for (WebView tab : tabs) tab.getSettings().setUserAgentString(desktop ? DESKTOP_UA : null);
-                web.reload();
-                break;
-            case 13: clearData(); break;
+            case 10: failed.remove(web); web.reload(); break;
+            case 11: toggleBar(); break;
+            case 12: web.loadUrl(HOME + "settings"); break;
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void apply(WebView w) {
+        engine.apply(w);
+        WebSettings s = w.getSettings();
+        s.setUserAgentString(on("desktop") ? DESKTOP_UA : null);
+        s.setJavaScriptEnabled(on("js"));
+        s.setTextZoom(prefs().getInt("zoom", 100));
+        if (Build.VERSION.SDK_INT >= 26) s.setSafeBrowsingEnabled(true);
+        if (Build.VERSION.SDK_INT >= 33) s.setAlgorithmicDarkeningAllowed(on("dark"));
+        else if (Build.VERSION.SDK_INT >= 29) s.setForceDark(on("dark") ? WebSettings.FORCE_DARK_ON : WebSettings.FORCE_DARK_OFF);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(w, on("cookie3"));
+    }
+
+    // Perintah kope:// hanya berlaku bila diklik dari halaman bawaan aplikasi.
+    private boolean kope(String link) {
+        if (!isHome(current().getUrl())) return true;
+        String c = link.substring(7);
+        if (c.startsWith("t/")) {
+            prefs().edit().putBoolean(c.substring(2), !on(c.substring(2))).apply();
+        } else if (c.startsWith("alpha/") || c.startsWith("zoom/")) {
+            String[] p = c.split("/");
+            prefs().edit().putInt(p[0], Integer.parseInt(p[1])).apply();
+            styleFab();
+        } else if (c.startsWith("mode/")) {
+            engine.setTurbo(c.endsWith("1"));
+        } else if (c.equals("reset")) {
+            engine.reset();
+        } else {
+            if (c.equals("clear")) clearData();
+            else if (c.equals("dns")) startActivity(new Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS));
+            else if (c.equals("bar")) toggleBar();
+            else if (c.equals("settings")) current().loadUrl(HOME + "settings");
+            else if (c.equals("perm")) startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + getPackageName())));
+            return true;
+        }
+        for (WebView w : tabs) apply(w);
+        engine.tabs(tabs);
+        layoutNotch();
+        current().reload();
+        return true;
+    }
+
+    private WebResourceResponse local(String path) {
+        try {
+            if (path.endsWith(".jpg") || path.endsWith(".png"))
+                return new WebResourceResponse(path.endsWith("jpg") ? "image/jpeg" : "image/png", null, AppFiles.asset(this, path.substring(1)));
+            return new WebResourceResponse("text/html", "utf-8",
+                new ByteArrayInputStream(page(path.startsWith("/settings")).getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String badge(String k) { return "<span class='p" + (on(k) ? " on'>AKTIF" : "'>MATI") + "</span>"; }
+
+    private void choices(StringBuilder h, String label, String key, int def, int... values) {
+        h.append("<div class='g r'><span>").append(label).append("</span><span>");
+        for (int v : values) h.append("<a class='p").append(prefs().getInt(key, def) == v ? " on" : "")
+            .append("' href=kope://").append(key).append('/').append(v).append('>').append(v).append("%</a>");
+        h.append("</span></div>");
+    }
+
+    private String page(boolean settings) {
+        StringBuilder h = new StringBuilder("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>")
+            .append(settings ? "Pengaturan" : "Kope Browser")
+            .append("</title><style>body{margin:0;min-height:100vh;background:#020414 url(/home_bg.jpg) center bottom/cover fixed;color:#fff;font-family:sans-serif;text-align:center}"
+                + "a{color:#fff;text-decoration:none}.g{background:#0a1636cc;border:1px solid #2f6fd6;border-radius:14px}"
+                + "input{width:78%;max-width:560px;padding:10px 20px;border-radius:30px;border:1px solid #4aa3ff;background:#050b1ecc;color:#fff;font-size:15px;box-shadow:0 0 14px #1e6bff99}"
+                + ".t{display:inline-block;width:62px;margin:8px 3px;font-size:11px}.t b{display:block;width:40px;height:40px;margin:0 auto 4px}.t img{width:24px;height:24px;margin-top:8px}"
+                + ".r{display:flex;justify-content:space-between;align-items:center;max-width:560px;margin:6px auto;padding:11px 16px;text-align:left}"
+                + ".p{padding:4px 10px;margin-left:4px;border-radius:20px;background:#ffffff22;font-size:12px}.on{background:#1677ff}</style>");
+        if (settings) {
+            h.append("<h2>⚙ Pengaturan</h2>").append(engine.panel());
+            String[][] rows = {{"ads", "Blokir iklan pihak ketiga"}, {"safe", "SafeSearch Google"},
+                {"risky", "Blokir unduhan berbahaya"}, {"cookie3", "Cookie pihak ketiga (bantu verifikasi captcha)"},
+                {"js", "JavaScript"}, {"desktop", "Mode desktop"}, {"dark", "Mode gelap situs"}, {"edge", "Isi situs sampai area notch"}};
+            for (String[] row : rows) h.append("<a class='g r' href=kope://t/").append(row[0]).append("><span>")
+                .append(row[1]).append("</span>").append(badge(row[0])).append("</a>");
+            choices(h, "Latar tombol ⋮", "alpha", 60, 0, 30, 60, 100);
+            choices(h, "Ukuran teks", "zoom", 100, 80, 100, 125, 150);
+            h.append("<a class='g r' href=kope://clear>Hapus data penjelajahan ›</a><a class='g r' href=kope://perm>Izin aplikasi Android ›</a>"
+                + "<p style=font-size:12px>Lokasi, kamera, dan mikrofon situs selalu diblokir.</p>");
+        } else {
+            if (engine.turbo()) h.append("<link rel=preconnect href=https://www.google.com>");
+            h.append("<img src=/logo.png width=58 height=58 style=margin-top:6px><h2 style=margin:2px>Kope Browser</h2>"
+                + "<small>Jelajahi Dunia, Lebih Cepat &amp; Aman</small><form action=https://www.google.com/search style='margin:10px 0 0'>")
+                .append(on("safe") ? "<input type=hidden name=safe value=active>" : "")
+                .append("<input name=q type=search placeholder='🔍  Telusuri dengan Google' required></form>");
+            String[][] sites = {{"Google", "www.google.com"}, {"YouTube", "youtube.com"}, {"Gmail", "mail.google.com"},
+                {"Maps", "maps.google.com"}, {"Play Store", "play.google.com"}, {"Drive", "drive.google.com"}, {"Translate", "translate.google.com"}};
+            for (String[] site : sites) h.append("<a class=t href=https://").append(site[1])
+                .append("><b class=g><img src='https://www.google.com/s2/favicons?sz=64&domain=").append(site[1])
+                .append("'></b>").append(site[0]).append("</a>");
+            h.append("<div class=g style='position:fixed;left:14px;bottom:8px;padding:9px 12px;font-size:12px'><a href=kope://t/desktop>⚡ Mode Desktop ")
+                .append(badge("desktop"))
+                .append("</a></div><div class=g style='position:fixed;right:14px;bottom:8px;padding:8px'>"
+                + "<a href=kope://t/dark style=padding:10px>☾</a><a href=kope://settings style=padding:10px>⚙</a><a href=kope://bar style=padding:10px>⛶</a></div>");
+        }
+        return h.toString();
     }
 
     private void clearData() {
@@ -560,6 +830,7 @@ public class MainActivity extends Activity {
         ((ViewGroup) getWindow().getDecorView()).removeView(fullscreenView);
         fullscreenView = null;
         root.setVisibility(View.VISIBLE);
+        fab.setVisibility(View.VISIBLE);
         immersive();
         fullscreenCallback.onCustomViewHidden();
     }
@@ -585,6 +856,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        engine.stop();
         for (WebView web : tabs) web.destroy();
         tabs.clear();
         super.onDestroy();

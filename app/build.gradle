@@ -10,16 +10,33 @@ android {
         applicationId 'com.kopedigital.desktopbrowser'
         minSdk 23
         targetSdk 35
-        versionCode 1
-        versionName '1.0.0'
+        def build = 100 + (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger()
+        versionCode build
+        versionName "1.1.${build}"
+        // Cek pembaruan hanya aktif pada build yang ditandatangani kunci tetap.
+        def repo = System.getenv('KEYSTORE_FILE') ? (System.getenv('GITHUB_REPOSITORY') ?: '') : ''
+        buildConfigField 'String', 'REPO', "\"${repo}\""
     }
 
-    // This produces a release-variant APK signed with the standard debug key
-    // only for personal testing. Do NOT submit this signature to an app store.
+    buildFeatures { buildConfig true }
+
+    signingConfigs {
+        release {
+            if (System.getenv('KEYSTORE_FILE')) {
+                storeFile file(System.getenv('KEYSTORE_FILE'))
+                storePassword System.getenv('KEYSTORE_PASSWORD')
+                keyAlias 'kope'
+                keyPassword System.getenv('KEYSTORE_PASSWORD')
+            }
+        }
+    }
+
     buildTypes {
         release {
-            signingConfig signingConfigs.debug
-            minifyEnabled false
+            signingConfig System.getenv('KEYSTORE_FILE') ? signingConfigs.release : signingConfigs.debug
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
         }
     }
 
