@@ -4,12 +4,12 @@ plugins {
 
 android {
     namespace 'com.kopedigital.desktopbrowser'
-    compileSdk 35
+    compileSdk 36
 
     defaultConfig {
         applicationId 'com.kopedigital.desktopbrowser'
         minSdk 23
-        targetSdk 35
+        targetSdk 36
         def build = 100 + (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger()
         versionCode build
         versionName "1.1.${build}"
@@ -44,4 +44,8 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.12.1'
 }

@@ -32,6 +32,26 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Locale;
+import android.webkit.RenderProcessGoneDetail;
+import java.util.HashSet;
+import java.util.Set;
+import androidx.webkit.Profile;
+import androidx.webkit.ProfileStore;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+import java.util.Collections;
+import android.app.role.RoleManager;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.Icon;
+import android.speech.tts.TextToSpeech;
+import android.webkit.GeolocationPermissions;
+import android.webkit.PermissionRequest;
+import java.text.SimpleDateFormat;
+import org.json.JSONArray;
+
 import java.net.InetAddress;
 import java.net.URL;
 import android.graphics.Typeface;
@@ -78,6 +98,12 @@ public class MainActivity extends Activity {
     private static final String HOME = "about:blank";
     private LinearLayout chrome, strip;
     private TextView fab;
+    private static final String SECRET = "samaran";
+    private final Set<WebView> secret = new HashSet<>();
+    private final Set<WebView> offline = new HashSet<>();
+    private FrameLayout game;
+    private boolean nextSecret, deferred, restoring;
+    private final HashMap<WebView, String[]> sleeping = new HashMap<>();
     private View home;
     private static final String[][] SITES = {{"Google", "www.google.com"}, {"YouTube", "youtube.com"},
         {"Gmail", "mail.google.com", "https://ssl.gstatic.com/ui/v1/icons/mail/rfr/gmail.ico"}, {"Maps", "maps.google.com"},
@@ -107,8 +133,13 @@ public class MainActivity extends Activity {
         getWindow().setStatusBarColor(Color.rgb(15, 23, 42));
         getWindow().setNavigationBarColor(Color.rgb(15, 23, 42));
         engine = new ConnectionEngine(this);
+        // Hapus sisa data samaran dari sesi sebelumnya.
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) ProfileStore.getInstance().deleteProfile(SECRET);
+        } catch (Exception ignored) {}
         buildUi();
-        addTab(HOME);
+        restoreTabs();
+        openIntent(getIntent());
         AppFiles.checkUpdate(this);
         engine.start(() -> {
             if (!tabs.isEmpty() && failed.containsKey(current())) {
@@ -192,6 +223,7 @@ public class MainActivity extends Activity {
         flat(bar, "12", () -> current().goForward());
         status = text("", 13, Color.WHITE);
         status.setGravity(Gravity.CENTER);
+        status.setOnClickListener(v -> siteControls());
         address = field("Cari atau ketik alamat web");
         address.setBackground(null);
         address.setImeOptions(EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
@@ -223,6 +255,15 @@ public class MainActivity extends Activity {
         root.addView(findRow);
         home = buildHome();
         root.addView(home, new LinearLayout.LayoutParams(-1, 0, 1));
+        game = new FrameLayout(this);
+        game.addView(new GameView(this), new FrameLayout.LayoutParams(-1, -1));
+        TextView retry = text("Coba lagi", 15, Color.WHITE);
+        retry.setBackground(round(Color.rgb(30, 90, 200), 22));
+        retry.setPadding(dp(20), dp(10), dp(20), dp(10));
+        retry.setOnClickListener(v -> { failed.remove(current()); current().reload(); });
+        game.addView(retry, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END));
+        game.setVisibility(View.GONE);
+        root.addView(game, new LinearLayout.LayoutParams(-1, 0, 1));
         next.setOnClickListener(v -> {
             String wanted = query.getText().toString();
             if (wanted.equals(query.getTag())) current().findNext(true);
@@ -276,7 +317,14 @@ public class MainActivity extends Activity {
     }
 
     private void addTab(String url) {
+        if (!tabs.isEmpty()) thumbs.put(current(), shot(current()));
         WebView web = new WebView(this);
+        web.setBackgroundColor(Color.rgb(15, 23, 42)); // cegah kedip putih
+        if (nextSecret) {
+            nextSecret = false;
+            WebViewCompat.setProfile(web, SECRET);
+            secret.add(web);
+        }
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -294,12 +342,28 @@ public class MainActivity extends Activity {
             s.setSafeBrowsingEnabled(true);
         }
         
-        s.setGeolocationEnabled(false);
+        s.setGeolocationEnabled(true);
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
 
         web.setBackgroundColor(Color.WHITE);
         web.setWebChromeClient(new WebChromeClient() {
+            @Override public void onPermissionRequest(PermissionRequest request) {
+                ArrayList<String> wanted = new ArrayList<>();
+                ArrayList<String> perms = new ArrayList<>();
+                for (String res : request.getResources()) {
+                    if (res.equals(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) { wanted.add(res); perms.add(android.Manifest.permission.CAMERA); }
+                    if (res.equals(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) { wanted.add(res); perms.add(android.Manifest.permission.RECORD_AUDIO); }
+                }
+                if (wanted.isEmpty()) { request.deny(); return; }
+                ask(request.getOrigin().getHost(), "kamera atau mikrofon", perms.toArray(new String[0]), ok -> {
+                    if (ok) request.grant(wanted.toArray(new String[0])); else request.deny();
+                });
+            }
+            @Override public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
+                ask(Uri.parse(origin).getHost(), "lokasi", new String[]{android.Manifest.permission.ACCESS_COARSE_LOCATION,
+                    android.Manifest.permission.ACCESS_FINE_LOCATION}, ok -> callback.invoke(origin, ok, false));
+            }
             @Override public void onProgressChanged(WebView w, int p) {
                 if (w == current()) spinner.setVisibility(p < 100 ? View.VISIBLE : View.GONE);
             }
@@ -338,6 +402,7 @@ public class MainActivity extends Activity {
                 return handleNavigation(url);
             }
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                offline.remove(view);
                 if (!isHome(url)) engine.started(view);
                 if (!url.equals(failed.get(view))) failed.remove(view);
                 if (view == current()) {
@@ -348,6 +413,7 @@ public class MainActivity extends Activity {
                 }
             }
             @Override public void onPageCommitVisible(WebView view, String url) {
+                view.setBackgroundColor(isHome(url) ? Color.rgb(15, 23, 42) : Color.WHITE);
                 if (on("desktop") && !isHome(url)) view.evaluateJavascript(DESKTOP_VIEWPORT_JS, null);
             }
             @Override public void onPageFinished(WebView view, String url) {
@@ -357,10 +423,16 @@ public class MainActivity extends Activity {
                     address.setText(shown(url));
                     updateStatus(view, url);
                     syncHome();
-                    if (!isHome(url) && !url.equals(failed.get(view))) saveHistory(url);
+                    if (!isHome(url) && !secret.contains(view) && !url.equals(failed.get(view))) saveHistory(url);
                 }
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                int code = error.getErrorCode();
+                if (request.isForMainFrame() && (code == ERROR_HOST_LOOKUP || code == ERROR_CONNECT
+                        || code == ERROR_TIMEOUT || code == ERROR_IO)) {
+                    offline.add(view);
+                    syncHome();
+                }
                 if (request.isForMainFrame()) { engine.failed(); failed.put(view, request.getUrl().toString()); }
             }
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
@@ -374,6 +446,15 @@ public class MainActivity extends Activity {
                 callback.backToSafety(false);
                 Toast.makeText(MainActivity.this, "Situs berbahaya diblokir.", Toast.LENGTH_LONG).show();
             }
+            @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                // Mesin halaman mati: muat ulang layar tanpa menutup aplikasi.
+                String bad = address.getText().toString();
+                if (detail.didCrash() && !bad.isEmpty())
+                    prefs().edit().putString("tabs", prefs().getString("tabs", "").replace(bad + "\t", HOME + "\t")).apply();
+                restoring = true;
+                recreate();
+                return true;
+            }
             @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
                 handler.cancel(); // Never bypass certificate errors.
                 failed.put(view, error.getUrl());
@@ -381,6 +462,10 @@ public class MainActivity extends Activity {
             }
         });
         web.setDownloadListener((fileUrl, ua, disposition, mime, length) -> {
+            if (secret.contains(web)) {
+                Toast.makeText(this, "Unduhan tidak tersedia di tab samaran.", Toast.LENGTH_LONG).show();
+                return;
+            }
             if (!fileUrl.startsWith("https://")) {
                 Toast.makeText(this, "Download hanya diizinkan melalui HTTPS.", Toast.LENGTH_LONG).show();
                 return;
@@ -403,7 +488,8 @@ public class MainActivity extends Activity {
         renderTabs();
         for (int i = 0; i < tabs.size() - 1; i++) tabs.get(i).setVisibility(View.GONE);
         web.setVisibility(View.VISIBLE);
-        web.loadUrl(url);
+        if (!deferred) web.loadUrl(url);
+        if (!restoring) appear();
     }
 
     // Jaringan iklan pihak ketiga. Domain iklan Google (AdSense) sengaja TIDAK dimasukkan.
@@ -484,60 +570,385 @@ public class MainActivity extends Activity {
         current().loadUrl(url);
     }
 
+    private final HashMap<WebView, Bitmap> thumbs = new HashMap<>();
+    private final HashMap<WebView, String> groups = new HashMap<>();
+    private final ArrayList<String> recent = new ArrayList<>();
+    private TextToSpeech voice;
+    private ValueCallback<Boolean> pending;
+
+    private Dialog page(String title, LinearLayout body) {
+        Dialog d = new Dialog(this, android.R.style.Theme_Material_NoActionBar);
+        LinearLayout all = column(0);
+        all.setBackgroundColor(Color.rgb(17, 19, 27));
+        LinearLayout bar = new LinearLayout(this);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(10), dp(6), dp(10), dp(6));
+        flat(bar, "11", d::dismiss);
+        TextView name = text(title, 20, Color.WHITE);
+        name.setPadding(dp(14), 0, 0, 0);
+        bar.addView(name);
+        all.addView(bar);
+        body.setPadding(dp(18), 0, dp(18), dp(24));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(body);
+        all.addView(scroll);
+        d.setContentView(all);
+        d.show();
+        return d;
+    }
+
+    private EditText searchBox(LinearLayout body, String hint, Runnable[] draw) {
+        EditText find = field(hint);
+        find.setBackground(round(Color.rgb(44, 48, 62), 24));
+        find.setPadding(dp(20), 0, dp(20), 0);
+        find.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        find.setOnEditorActionListener((v, a, e) -> { draw[0].run(); return true; });
+        body.addView(find, -1, dp(44));
+        return find;
+    }
+
+    private Bitmap shot(WebView web) {
+        if (web.getWidth() < 4 || web.getHeight() < 4 || isHome(web.getUrl())) return null;
+        Bitmap image = Bitmap.createBitmap(web.getWidth() / 4, web.getHeight() / 4, Bitmap.Config.RGB_565);
+        Canvas canvas = new Canvas(image);
+        canvas.scale(0.25f, 0.25f);
+        canvas.translate(-web.getScrollX(), -web.getScrollY());
+        web.draw(canvas);
+        return image;
+    }
+
     private void showTabs() {
-        if (tabs.isEmpty()) return;
-        String[] labels = new String[tabs.size() + 1];
-        for (int i = 0; i < tabs.size(); i++) {
-            String title = tabs.get(i).getTitle();
-            labels[i] = (i == activeTab ? "● " : "") + (title == null ? "Tab " + (i+1) : title);
+        thumbs.put(current(), shot(current()));
+        LinearLayout body = column(0);
+        Dialog d = page(tabs.size() + " tab terbuka", body);
+        Runnable[] draw = new Runnable[1];
+        EditText find = searchBox(body, "Telusuri tab Anda", draw);
+        card(body, "01", "Tab baru", null, () -> { d.dismiss(); addTab(HOME); });
+        LinearLayout grid = column(0);
+        body.addView(grid);
+        draw[0] = () -> {
+            grid.removeAllViews();
+            String query = find.getText().toString().toLowerCase(Locale.ROOT);
+            ArrayList<WebView> order = new ArrayList<>(tabs);
+            Collections.sort(order, (a, b) -> String.valueOf(groups.get(a)).compareTo(String.valueOf(groups.get(b))));
+            LinearLayout line = null;
+            int n = 0;
+            for (WebView web : order) {
+                String title = titleOf(web);
+                if (groups.containsKey(web)) title = "[" + groups.get(web) + "] " + title;
+                if (!title.toLowerCase(Locale.ROOT).contains(query)) continue;
+                if (n++ % 3 == 0) { line = new LinearLayout(this); grid.addView(line); }
+                LinearLayout cell = column(dp(6));
+                boolean active = web == current();
+                cell.setBackground(round(active ? Color.rgb(170, 195, 255) : Color.rgb(48, 52, 64), 20));
+                LinearLayout top = new LinearLayout(this);
+                top.setGravity(Gravity.CENTER_VERTICAL);
+                TextView name = text(title, 13, active ? Color.rgb(10, 30, 80) : Color.WHITE);
+                name.setSingleLine(true);
+                name.setPadding(dp(8), 0, 0, 0);
+                top.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+                action(top, "×", () -> {
+                    switchTab(tabs.indexOf(web));
+                    closeCurrentTab();
+                    draw[0].run();
+                });
+                cell.addView(top);
+                ImageView preview = thumbs.get(web) == null ? icon("home_bg.jpg", 0) : new ImageView(this);
+                if (thumbs.get(web) != null) preview.setImageBitmap(thumbs.get(web));
+                preview.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                cell.addView(preview, -1, dp(130));
+                cell.setOnClickListener(v -> { d.dismiss(); switchTab(tabs.indexOf(web)); });
+                LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
+                p.setMargins(dp(6), dp(6), dp(6), dp(6));
+                line.addView(cell, p);
+            }
+            while (n++ % 3 != 0) line.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        };
+        draw[0].run();
+    }
+
+    private void showList(String key, String heading) {
+        LinearLayout body = column(0);
+        Dialog d = page(heading, body);
+        Runnable[] draw = new Runnable[1];
+        EditText find = searchBox(body, "Cari", draw);
+        if (key.equals("history")) card(body, "17", "Hapus data penjelajahan...", null, () -> { d.dismiss(); clearData(); });
+        LinearLayout list = column(0);
+        body.addView(list);
+        draw[0] = () -> {
+            list.removeAllViews();
+            String query = find.getText().toString().toLowerCase(Locale.ROOT);
+            String day = "";
+            int shown = 0;
+            for (String line : prefs().getString(key, "").split("\n")) {
+                String[] p = line.split("\t", 3);
+                String url = p.length > 1 ? p[1] : p[0];
+                String title = p.length > 2 && !p[2].isEmpty() ? p[2] : url;
+                String host = Uri.parse(url).getHost();
+                if (host == null || !(title + url).toLowerCase(Locale.ROOT).contains(query)) continue;
+                String date = p.length > 1 ? new SimpleDateFormat("EEEE, d MMM yyyy", new Locale("id")).format(Long.parseLong(p[0])) : "Sebelumnya";
+                if (!date.equals(day)) head(list, day = date);
+                LinearLayout row = card(list, "04", title + "\n" + host, null, () -> { d.dismiss(); current().loadUrl(url); });
+                row.removeViewAt(0);
+                TextView letter = text(host.replaceFirst("^www\\.", "").substring(0, 1).toUpperCase(Locale.ROOT), 16, Color.WHITE);
+                letter.setGravity(Gravity.CENTER);
+                letter.setBackground(round(Color.rgb(80, 86, 104), 18));
+                row.addView(letter, 0, new LinearLayout.LayoutParams(dp(36), dp(36)));
+                row.removeViewAt(row.getChildCount() - 1);
+                action(row, "×", () -> {
+                    prefs().edit().putString(key, prefs().getString(key, "").replace(line + "\n", "")).apply();
+                    draw[0].run();
+                });
+                if (++shown == 200) break;
+            }
+            if (shown == 0) list.addView(text("Belum ada data.", 14, Color.GRAY));
+        };
+        draw[0].run();
+    }
+
+    private void showRecent() {
+        LinearLayout body = column(0);
+        Dialog d = page("Tab terbaru", body);
+        if (recent.isEmpty()) body.addView(text("Belum ada tab yang ditutup.", 14, Color.GRAY));
+        for (String url : recent) card(body, "04", url, null, () -> { d.dismiss(); addTab(url); });
+    }
+
+    private void groupTab() {
+        WebView web = current();
+        EditText name = field("Nama grup");
+        new AlertDialog.Builder(this).setTitle("Tambahkan tab ke grup").setView(name)
+            .setPositiveButton("Simpan", (x, w) -> {
+                String value = name.getText().toString().trim();
+                if (value.isEmpty()) groups.remove(web); else groups.put(web, value);
+                showTabs();
+            }).setNegativeButton("Batal", null).show();
+    }
+
+    private void siteControls() {
+        String link = current().getUrl();
+        if (link == null || isHome(link)) return;
+        String host = Uri.parse(link).getHost();
+        Dialog d = new Dialog(this);
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout list = column(dp(12));
+        list.setBackground(round(Color.rgb(17, 19, 27), 22));
+        TextView title = text(host, 17, Color.WHITE);
+        title.setGravity(Gravity.CENTER);
+        list.addView(title, -1, -2);
+        boolean safe = link.startsWith("https://") && !link.equals(failed.get(current()));
+        card(list, "18", safe ? "Koneksi aman" : "Koneksi tidak aman", null, null);
+        card(list, "17", "Cookie dan data situs", "Hapus", () -> {
+            String cookies = CookieManager.getInstance().getCookie(link);
+            if (cookies != null) for (String c : cookies.split(";")) {
+                String gone = c.split("=")[0].trim() + "=; Max-Age=0; Path=/";
+                CookieManager.getInstance().setCookie(link, gone);
+                CookieManager.getInstance().setCookie(link, gone + "; Domain=." + host.replaceFirst("^www\\.", ""));
+            }
+            WebStorage.getInstance().deleteOrigin("https://" + host);
+            d.dismiss();
+            current().reload();
+        });
+        card(list, "03", "Izin\nKamera, mikrofon, lokasi: selalu ditanyakan", null, null);
+        card(list, "04", "Buka histori", null, () -> { d.dismiss(); showList("history", "Histori"); });
+        card(list, "13", "Tentang halaman ini", null, () -> {
+            d.dismiss();
+            current().loadUrl(search()[0] + "?q=" + Uri.encode("tentang " + host));
+        });
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(list);
+        d.setContentView(scroll);
+        d.getWindow().setBackgroundDrawable(new ColorDrawable(0));
+        d.getWindow().setGravity(Gravity.TOP);
+        d.show();
+        d.getWindow().setLayout(dp(480), -2);
+    }
+
+    private void secretTab() {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            Toast.makeText(this, "Perbarui Android System WebView untuk memakai tab samaran.", Toast.LENGTH_LONG).show();
+            return;
         }
-        labels[tabs.size()] = "+ Tab baru";
-        new AlertDialog.Builder(this).setTitle("Tab terbuka")
-            .setItems(labels, (d, which) -> {
-                if (which == tabs.size()) addTab(HOME);
-                else switchTab(which);
-            }).setNegativeButton("Tutup tab aktif", (d,w) -> closeCurrentTab()).show();
+        nextSecret = true;
+        addTab(HOME);
+    }
+
+    // Saat tab samaran terakhir ditutup, hapus cookie, data situs, dan cache-nya.
+    private void dropSecret(WebView old) {
+        if (!secret.remove(old) || !secret.isEmpty()) return;
+        old.clearCache(true);
+        Profile profile = ProfileStore.getInstance().getProfile(SECRET);
+        if (profile == null) return;
+        profile.getCookieManager().removeAllCookies(null);
+        profile.getWebStorage().deleteAllData();
+        profile.getGeolocationPermissions().clearAll();
+    }
+
+    private void makeDefault() {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                RoleManager roles = (RoleManager) getSystemService(ROLE_SERVICE);
+                if (roles.isRoleHeld(RoleManager.ROLE_BROWSER)) {
+                    Toast.makeText(this, "Sudah menjadi browser default.", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                startActivityForResult(roles.createRequestRoleIntent(RoleManager.ROLE_BROWSER), 9);
+            } else startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS));
+        } catch (Exception e) {
+            Toast.makeText(this, "Atur lewat Setelan Android, Aplikasi default.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void openIntent(Intent intent) {
+        Uri data = intent == null ? null : intent.getData();
+        if (data != null && data.getScheme() != null && data.getScheme().toLowerCase(Locale.ROOT).startsWith("http"))
+            addTab(data.toString().replaceFirst("(?i)^http:", "https:"));
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        openIntent(intent);
+    }
+
+    private void shortcut() {
+        WebView web = current();
+        String link = web.getUrl();
+        if (Build.VERSION.SDK_INT < 26) {
+            Toast.makeText(this, "Butuh Android 8 ke atas.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        EditText name = field("Nama pintasan");
+        name.setText(web.getTitle());
+        new AlertDialog.Builder(this).setTitle("Instal pintasan ke layar depan").setView(name)
+            .setPositiveButton("Tambahkan", (x, w) -> {
+                Bitmap logo = web.getFavicon();
+                Icon image = logo != null ? Icon.createWithBitmap(Bitmap.createScaledBitmap(logo, 192, 192, true))
+                    : Icon.createWithResource(this, R.mipmap.ic_launcher);
+                String label = name.getText().toString().trim();
+                ((ShortcutManager) getSystemService(SHORTCUT_SERVICE)).requestPinShortcut(
+                    new ShortcutInfo.Builder(this, link).setShortLabel(label.isEmpty() ? "Situs" : label).setIcon(image)
+                        .setIntent(new Intent(Intent.ACTION_VIEW, Uri.parse(link), this, MainActivity.class)).build(), null);
+            }).setNegativeButton("Batal", null).show();
+    }
+
+    private boolean granted(String[] perms) {
+        for (String p : perms)
+            if (!p.endsWith("FINE_LOCATION") && checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) return false;
+        return true;
+    }
+
+    private void ask(String host, String what, String[] perms, ValueCallback<Boolean> done) {
+        new AlertDialog.Builder(this).setTitle("Izinkan " + host + " memakai " + what + "?")
+            .setPositiveButton("Izinkan", (x, w) -> {
+                if (granted(perms)) done.onReceiveValue(true);
+                else {
+                    if (pending != null) pending.onReceiveValue(false);
+                    pending = done;
+                    requestPermissions(perms, 7);
+                }
+            })
+            .setNegativeButton("Blokir", (x, w) -> done.onReceiveValue(false))
+            .setOnCancelListener(x -> done.onReceiveValue(false)).show();
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
+        super.onRequestPermissionsResult(code, perms, results);
+        if (code == 7 && pending != null) {
+            pending.onReceiveValue(perms.length > 0 && granted(perms));
+            pending = null;
+        }
+    }
+
+    private void pageText(ValueCallback<String> done) {
+        current().evaluateJavascript("(document.querySelector('article')||document.querySelector('main')||document.body).innerText", value -> {
+            try { done.onReceiveValue(new JSONArray("[" + value + "]").getString(0)); } catch (Exception ignored) {}
+        });
+    }
+
+    private void reader() {
+        String title = current().getTitle();
+        pageText(content -> {
+            LinearLayout body = column(0);
+            page("Mode Baca", body);
+            body.addView(text(title, 24, Color.WHITE));
+            TextView article = text(content, 18, Color.rgb(225, 230, 240));
+            article.setLineSpacing(0, 1.35f);
+            article.setTextIsSelectable(true);
+            body.addView(article);
+        });
+    }
+
+    private void listen() {
+        if (voice != null) {
+            voice.shutdown();
+            voice = null;
+            Toast.makeText(this, "Pembacaan dihentikan.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        pageText(content -> voice = new TextToSpeech(this, state -> {
+            if (state != TextToSpeech.SUCCESS || voice == null) return;
+            voice.setLanguage(new Locale("id", "ID"));
+            for (int i = 0; i < content.length() && i < 40000; i += 3000)
+                voice.speak(content.substring(i, Math.min(content.length(), i + 3000)), TextToSpeech.QUEUE_ADD, null, "k" + i);
+        }));
     }
 
     private void switchTab(int index) {
         if (index < 0 || index >= tabs.size()) return;
+        thumbs.put(current(), shot(current()));
         current().setVisibility(View.GONE);
         activeTab = index;
+        wake();
         current().setVisibility(View.VISIBLE);
+        if (!restoring) appear();
         address.setText(shown(current().getUrl()));
         updateStatus(current(), current().getUrl()); renderTabs(); layoutNotch();
     }
 
     private void closeCurrentTab() {
+        if (tabs.size() == 1 && secret.contains(current())) {
+            addTab(HOME);
+            switchTab(0);
+        }
         if (tabs.size() <= 1) {
             current().loadUrl(HOME);
             return;
         }
         WebView old = current();
+        if (old.getUrl() != null && !isHome(old.getUrl()) && !secret.contains(old)) recent.add(0, old.getUrl());
+        thumbs.remove(old);
+        groups.remove(old);
         root.removeView(old);
         failed.remove(old);
+        offline.remove(old);
+        sleeping.remove(old);
+        dropSecret(old);
         old.destroy();
         tabs.remove(activeTab);
         activeTab = Math.max(0, activeTab - 1);
+        wake();
         current().setVisibility(View.VISIBLE);
         address.setText(shown(current().getUrl()));
         updateStatus(current(), current().getUrl()); renderTabs(); layoutNotch();
     }
 
+    private String entry(String url) {
+        String title = current().getTitle();
+        return System.currentTimeMillis() + "\t" + url + "\t" + (title == null ? "" : title.replaceAll("\\s+", " ")) + "\n";
+    }
+
     private void saveBookmark() {
         String url = current().getUrl();
         if (url == null || !url.startsWith("https://")) return;
-        android.content.SharedPreferences p = getSharedPreferences("kopecache", MODE_PRIVATE);
-        String old = p.getString("bookmarks", "");
-        if (!Arrays.asList(old.split("\n")).contains(url)) p.edit().putString("bookmarks", old + url + "\n").apply();
+        String old = prefs().getString("bookmarks", "");
+        if (!Arrays.asList(old.split("[\t\n]")).contains(url)) prefs().edit().putString("bookmarks", entry(url) + old).apply();
         Toast.makeText(this, "Bookmark disimpan.", Toast.LENGTH_SHORT).show();
     }
 
     private void saveHistory(String url) {
         if (url == null || !url.startsWith("https://")) return;
-        android.content.SharedPreferences p = getSharedPreferences("kopecache", MODE_PRIVATE);
-        String old = p.getString("history", "");
-        p.edit().putString("history", url + "\n" + old).apply();
+        String all = entry(url) + prefs().getString("history", "");
+        if (all.length() > 120000) all = all.substring(0, all.lastIndexOf('\n', 120000) + 1);
+        prefs().edit().putString("history", all).apply();
     }
 
     @Override protected void onResume() {
@@ -597,10 +1008,10 @@ public class MainActivity extends Activity {
         for (int i = 0; i < tabs.size(); i++) {
             final int n = i;
             WebView w = tabs.get(i);
-            String title = w.getTitle() == null || w.getTitle().isEmpty() || isHome(w.getUrl()) ? "Tab baru" : w.getTitle();
+            String title = titleOf(w);
             LinearLayout chip = new LinearLayout(this);
             chip.setBackground(round(w == current() ? Color.rgb(22, 60, 130) : Color.rgb(12, 20, 40), 10));
-            TextView name = text(title.length() > 18 ? title.substring(0, 18) + "…" : title, 12, Color.WHITE);
+            TextView name = text(secret.contains(w) ? "Samaran" : title.length() > 18 ? title.substring(0, 18) + "…" : title, 12, Color.WHITE);
             name.setGravity(Gravity.CENTER_VERTICAL);
             name.setPadding(dp(12), 0, 0, 0);
             name.setOnClickListener(v -> switchTab(n));
@@ -611,6 +1022,7 @@ public class MainActivity extends Activity {
         flat(strip, "01", () -> addTab(HOME));
         engine.tabs(tabs);
         syncHome();
+        saveTabs();
         if (!tabs.isEmpty()) spinner.setVisibility(current().getProgress() > 0 && current().getProgress() < 100 ? View.VISIBLE : View.GONE);
     }
 
@@ -680,9 +1092,11 @@ public class MainActivity extends Activity {
             quick.addView(button, p);
         }
         list.addView(quick);
-        String[] items = {"01|Tab baru|0", "15|Tab terbuka|1", "", "04|Histori|4", "17|Hapus data penjelajahan|13", "",
-            "05|Download|5", "07|Bookmark|3", "08|Bagikan|8", "13|Cari di halaman|7", "20|Terjemahkan|6", "20|Cetak / PDF|9",
-            "16|Sembunyikan / tampilkan bar|11", "", "03|Setelan|12"};
+        String[] items = {"01|Tab baru|0", "02|Tab samaran baru|23", "15|Tambahkan tab ke grup|16", "20|Tab terbuka|1", "",
+            "04|Histori|4", "17|Hapus data penjelajahan|13", "18|Kontrol situs|18", "",
+            "05|Download|5", "07|Bookmark|3", "04|Tab terbaru|17", "", "13|Zoom|19", "",
+            "08|Bagikan|8", "13|Cari di halaman|7", "20|Terjemahkan|6", "20|Dengarkan halaman ini|20", "20|Tampilkan Mode Baca|21",
+            "10|Instal dan buat pintasan|22", "20|Cetak / PDF|9", "16|Sembunyikan / tampilkan bar|11", "", "03|Pengaturan|12"};
         for (String item : items) {
             if (item.isEmpty()) {
                 View line = new View(this);
@@ -731,12 +1145,8 @@ public class MainActivity extends Activity {
 
     private void showDownloads() {
         DownloadService.load(this);
-        LinearLayout list = column(dp(18));
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Color.rgb(16, 20, 30));
-        scroll.addView(list);
-        Dialog d = new Dialog(this, android.R.style.Theme_Material_NoActionBar);
-        d.setContentView(scroll);
+        LinearLayout list = column(0);
+        Dialog d = page("Download", list);
         HashMap<Long, TextView> labels = new HashMap<>();
         HashMap<Long, ProgressBar> bars = new HashMap<>();
         String[] drawn = {null};
@@ -751,8 +1161,7 @@ public class MainActivity extends Activity {
             if (!key.toString().equals(drawn[0])) {
                 drawn[0] = key.toString();
                 list.removeAllViews();
-                list.addView(text("Download", 24, Color.WHITE));
-                if (DownloadService.TASKS.isEmpty()) list.addView(text("Belum ada unduhan.", 14, Color.GRAY));
+                                if (DownloadService.TASKS.isEmpty()) list.addView(text("Belum ada unduhan.", 14, Color.GRAY));
                 for (DownloadService.Task t : DownloadService.TASKS) {
                     Runnable open = null;
                     if (t.state == DownloadService.DONE) open = () -> openDownload(t);
@@ -781,7 +1190,6 @@ public class MainActivity extends Activity {
             }
             handler.postDelayed(tick[0], 1000);
         };
-        d.show();
         tick[0].run();
     }
 
@@ -797,7 +1205,7 @@ public class MainActivity extends Activity {
     private void menuAction(int id) {
         WebView web = current();
         String link = web.getUrl();
-        if ((id == 2 || id == 6 || id == 8) && (link == null || isHome(link) || !link.startsWith("https://"))) {
+        if ((id == 2 || id == 6 || id == 8 || id >= 18 && id < 23 && id != 19 && !(id == 20 && voice != null)) && (link == null || isHome(link) || !link.startsWith("https://"))) {
             Toast.makeText(this, "Buka halaman web dulu.", Toast.LENGTH_SHORT).show();
             return;
         }
@@ -805,9 +1213,17 @@ public class MainActivity extends Activity {
             case 0: addTab(HOME); break;
             case 1: showTabs(); break;
             case 2: saveBookmark(); break;
-            case 3: showSaved("bookmarks", "Bookmark"); break;
-            case 4: showSaved("history", "Riwayat"); break;
+            case 3: showList("bookmarks", "Bookmark"); break;
+            case 4: showList("history", "Histori"); break;
             case 5: showDownloads(); break;
+            case 16: groupTab(); break;
+            case 17: showRecent(); break;
+            case 18: siteControls(); break;
+            case 19: command("zoom/" + (prefs().getInt("zoom", 100) >= 150 ? 80 : prefs().getInt("zoom", 100) >= 125 ? 150 : prefs().getInt("zoom", 100) >= 100 ? 125 : 100)); break;
+            case 20: listen(); break;
+            case 21: reader(); break;
+            case 22: shortcut(); break;
+            case 23: secretTab(); break;
             case 13: clearData(); break;
             case 14: web.goBack(); break;
             case 15: web.goForward(); break;
@@ -873,9 +1289,12 @@ public class MainActivity extends Activity {
     private void syncHome() {
         if (home == null || tabs.isEmpty()) return;
         WebView web = current();
-        boolean show = isHome(web.getUrl());
+        boolean lost = offline.contains(web);
+        boolean show = !lost && (web.getUrl() == null || isHome(web.getUrl()));
+        game.setVisibility(lost ? View.VISIBLE : View.GONE);
+        address.setHint(secret.contains(web) ? "Tab samaran: riwayat tidak disimpan" : "Cari atau ketik alamat web");
         home.setVisibility(show ? View.VISIBLE : View.GONE);
-        web.setVisibility(show ? View.GONE : View.VISIBLE);
+        web.setVisibility(show || lost ? View.GONE : View.VISIBLE);
         web.onResume();
     }
 
@@ -948,14 +1367,20 @@ public class MainActivity extends Activity {
     private LinearLayout card(LinearLayout list, String icon, String title, String value, Runnable action) {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(14), dp(11), dp(14), dp(11));
-        row.setBackground(round(Color.rgb(30, 36, 50), 14));
-        row.addView(icon(icon, 0), new LinearLayout.LayoutParams(dp(24), dp(24)));
+        row.setPadding(dp(14), dp(9), dp(14), dp(9));
+        row.setBackground(round(Color.rgb(29, 34, 50), 14));
+        int[] tints = {0xFFFFF3C4, 0xFFDDE1FF, 0xFFD3F5E4, 0xFFFFE0E6, 0xFFD6EEFF};
+        ImageView image = icon(icon, 5);
+        image.setBackground(round(tints[Integer.parseInt(icon) % 5], 9));
+        row.addView(image, new LinearLayout.LayoutParams(dp(34), dp(34)));
         TextView name = text(title, 15, Color.WHITE);
         name.setPadding(dp(14), 0, dp(8), 0);
         row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
-        if (value != null) row.addView(text(value, 13, Color.rgb(122, 184, 255)));
-        if (action != null) row.setOnClickListener(v -> action.run());
+        if (value != null) row.addView(text(value, 13, Color.rgb(122, 170, 255)));
+        if (action != null) {
+            row.setOnClickListener(v -> action.run());
+            row.addView(text("  ›", 22, Color.rgb(150, 175, 255)));
+        }
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
         p.setMargins(0, dp(3), 0, dp(3));
         list.addView(row, p);
@@ -963,9 +1388,16 @@ public class MainActivity extends Activity {
     }
 
     private void head(LinearLayout list, String title) {
-        TextView label = text(title, 13, Color.rgb(122, 184, 255));
-        label.setPadding(dp(6), dp(14), 0, dp(4));
-        list.addView(label);
+        LinearLayout line = new LinearLayout(this);
+        line.setGravity(Gravity.CENTER_VERTICAL);
+        line.setPadding(0, dp(14), 0, dp(6));
+        View mark = new View(this);
+        mark.setBackground(round(Color.rgb(90, 140, 255), 2));
+        line.addView(mark, dp(3), dp(16));
+        TextView label = text(title, 14, Color.rgb(122, 160, 255));
+        label.setPadding(dp(8), 0, 0, 0);
+        line.addView(label);
+        list.addView(line);
     }
 
     private void cycle(LinearLayout list, String icon, String title, String key, int def, int[] values, Runnable[] draw) {
@@ -977,18 +1409,14 @@ public class MainActivity extends Activity {
     }
 
     private void showSettings() {
-        LinearLayout list = column(dp(18));
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Color.rgb(16, 20, 30));
-        scroll.addView(list);
-        Dialog d = new Dialog(this, android.R.style.Theme_Material_NoActionBar);
-        d.setContentView(scroll);
+        LinearLayout list = column(0);
+        Dialog d = page("Pengaturan", list);
         Runnable[] draw = new Runnable[1];
         draw[0] = () -> {
             list.removeAllViews();
-            list.addView(text("Setelan", 24, Color.WHITE));
-            head(list, "Akun");
+                        head(list, "Akun");
             card(list, "07", "Akun Google", "Masuk lewat web", () -> { d.dismiss(); current().loadUrl("https://myaccount.google.com"); });
+            card(list, "10", "Jadikan browser default", "Pilih", this::makeDefault);
             head(list, "Mesin telusur");
             String[] names = {"Google", "Bing", "DuckDuckGo"};
             for (int i = 0; i < 3; i++) {
@@ -1003,7 +1431,9 @@ public class MainActivity extends Activity {
                 Switch toggle = new Switch(this);
                 toggle.setChecked(on(item[2]));
                 toggle.setClickable(false);
-                card(list, item[0], item[1], null, () -> { command("t/" + item[2]); draw[0].run(); }).addView(toggle);
+                LinearLayout row = card(list, item[0], item[1], null, () -> { command("t/" + item[2]); draw[0].run(); });
+                row.removeViewAt(row.getChildCount() - 1);
+                row.addView(toggle);
             }
             card(list, "17", "Hapus data penjelajahan", null, this::clearData);
             card(list, "18", "DNS aman (DNS Pribadi: dns.google)", null,
@@ -1026,10 +1456,13 @@ public class MainActivity extends Activity {
             for (String[] stat : engine.stats()) card(list, "04", stat[0], stat[1], null);
             card(list, "09", "Ukur latensi sekarang", null, () -> engine.ping(() -> draw[0].run()));
             card(list, "17", "Reset mesin koneksi", null, () -> { command("reset"); draw[0].run(); });
-            card(list, "03", "Kope Browser", BuildConfig.VERSION_NAME, null);
+            head(list, "Tentang");
+            card(list, "10", "Kope Browser", null, null);
+            card(list, "03", "Versi aplikasi", BuildConfig.VERSION_NAME, null);
+            card(list, "07", "Developer", "Kope Digital Technology", null);
+            card(list, "04", "Android di HP ini", Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")", null);
         };
         draw[0].run();
-        d.show();
     }
 
     private void clearData() {
@@ -1094,8 +1527,69 @@ public class MainActivity extends Activity {
         else super.onBackPressed();
     }
 
+    private String titleOf(WebView web) {
+        String[] saved = sleeping.get(web);
+        if (saved != null) return saved[1].isEmpty() ? "Tab baru" : saved[1];
+        return web.getTitle() == null || web.getTitle().isEmpty() || isHome(web.getUrl()) ? "Tab baru" : web.getTitle();
+    }
+
+    // Tab pulihan baru dimuat saat dibuka, agar aplikasi cepat tampil.
+    private void wake() {
+        String[] saved = sleeping.remove(current());
+        if (saved != null) current().loadUrl(saved[0]);
+    }
+
+    private void saveTabs() {
+        if (restoring || tabs.isEmpty()) return;
+        StringBuilder all = new StringBuilder();
+        int index = 0, at = 0;
+        for (WebView web : tabs) {
+            if (secret.contains(web)) continue;
+            String[] saved = sleeping.get(web);
+            String url = saved != null ? saved[0] : web.getUrl() == null ? HOME : web.getUrl();
+            if (web == current()) at = index;
+            all.append(url).append('\t').append(titleOf(web).replaceAll("\\s+", " ")).append('\t')
+                .append(groups.containsKey(web) ? groups.get(web).replaceAll("\\s+", " ") : "").append('\n');
+            index++;
+        }
+        prefs().edit().putString("tabs", all.toString()).putInt("at", at).apply();
+    }
+
+    private void restoreTabs() {
+        String all = prefs().getString("tabs", "");
+        int at = prefs().getInt("at", 0);
+        restoring = true;
+        for (String line : all.split("\n")) {
+            String[] p = line.split("\t", -1);
+            if (p.length < 3 || tabs.size() >= 30 || !(p[0].startsWith("https://") || isHome(p[0]))) continue;
+            deferred = true;
+            addTab(p[0]);
+            deferred = false;
+            WebView web = tabs.get(tabs.size() - 1);
+            sleeping.put(web, new String[]{p[0], p[1]});
+            if (!p[2].isEmpty()) groups.put(web, p[2]);
+        }
+        restoring = false;
+        if (tabs.isEmpty()) addTab(HOME);
+        else switchTab(Math.max(0, Math.min(at, tabs.size() - 1)));
+    }
+
+    private void appear() {
+        View view = home.getVisibility() == View.VISIBLE ? home : current();
+        view.setAlpha(0f);
+        view.setScaleX(0.94f);
+        view.setScaleY(0.94f);
+        view.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(240).start();
+    }
+
+    @Override protected void onPause() {
+        saveTabs();
+        super.onPause();
+    }
+
     @Override protected void onDestroy() {
         engine.stop();
+        if (voice != null) voice.shutdown();
         for (WebView web : tabs) web.destroy();
         tabs.clear();
         super.onDestroy();
