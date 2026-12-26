@@ -15,6 +15,9 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import java.util.HashMap;
 import java.util.List;
+import android.os.PowerManager;
+import java.net.HttpURLConnection;
+import java.net.URL;
 
 /** Mode koneksi, pemantau jaringan, dan metrik halaman (data nyata, tanpa server). */
 final class ConnectionEngine {
@@ -31,11 +34,43 @@ final class ConnectionEngine {
         prefs = context.getSharedPreferences("kopecache", Context.MODE_PRIVATE);
     }
 
-    boolean turbo() { return prefs.getBoolean("turbo", false); }
-    void setTurbo(boolean value) { prefs.edit().putBoolean("turbo", value).apply(); }
+    int mode() { return prefs.getInt("mode", 0); }
+    void setMode(int mode) { prefs.edit().putInt("mode", mode).apply(); }
+
+    // Adaptif: saat panas, hemat daya, atau RAM rendah, mode tinggi turun sementara.
+    private String limit() {
+        PowerManager power = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+        if (Build.VERSION.SDK_INT >= 29 && power.getCurrentThermalStatus() >= PowerManager.THERMAL_STATUS_SEVERE) return "perangkat panas";
+        if (power.isPowerSaveMode()) return "hemat daya";
+        ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
+        ((ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE)).getMemoryInfo(info);
+        return info.lowMemory ? "RAM rendah" : null;
+    }
+
+    boolean turbo() { return mode() > 0 && limit() == null; }
+
+    private String rtt = "N/A", detail = "N/A", paint = "N/A";
+
+    void ping(Runnable done) {
+        new Thread(() -> {
+            try {
+                long begin = SystemClock.elapsedRealtime();
+                HttpURLConnection c = (HttpURLConnection) new URL("https://www.google.com/generate_204").openConnection();
+                c.setConnectTimeout(5000);
+                c.setReadTimeout(5000);
+                c.setUseCaches(false);
+                c.getResponseCode();
+                rtt = (SystemClock.elapsedRealtime() - begin) + " ms";
+                c.disconnect();
+            } catch (Exception e) {
+                rtt = "Gagal";
+            }
+            new Handler(Looper.getMainLooper()).post(done);
+        }).start();
+    }
 
     void reset() {
-        prefs.edit().remove("turbo").apply();
+        prefs.edit().remove("mode").apply();
         navigation = -1;
         dom = load = protocol = "N/A";
         failures = changes = 0;
@@ -95,11 +130,15 @@ final class ConnectionEngine {
         navigation = SystemClock.elapsedRealtime() - begin;
         dom = load = protocol = "N/A";
         web.evaluateJavascript("(function(){var n=performance.getEntriesByType('navigation')[0];"
-            + "return n?Math.round(n.domContentLoadedEventEnd)+'|'+Math.round(n.loadEventEnd)+'|'+n.nextHopProtocol:''})()", result -> {
+            + "return n?Math.round(n.domContentLoadedEventEnd)+'|'+Math.round(n.loadEventEnd)+'|'+n.nextHopProtocol+'|'+Math.round(n.domainLookupEnd-n.domainLookupStart)+'|'+Math.round(n.connectEnd-n.connectStart)+'|'+Math.round(n.responseStart-n.requestStart)+'|'+Math.round((performance.getEntriesByName('first-contentful-paint')[0]||{startTime:0}).startTime):''})()", result -> {
             String[] p = result == null ? new String[0] : result.replace("\"", "").split("\\|");
             // Nilai berasal dari halaman web, jadi disaring sebelum ditampilkan.
             if (p.length > 1) { dom = ms(p[0]); load = ms(p[1]); }
             if (p.length > 2 && p[2].matches("[a-z0-9./-]{1,16}")) protocol = p[2];
+            if (p.length > 6 && (p[3] + p[4] + p[5]).matches("[0-9]{3,24}")) {
+                detail = "DNS " + p[3] + " / koneksi " + p[4] + " / respons " + p[5] + " ms";
+                paint = ms(p[6]);
+            }
         });
     }
 
@@ -119,30 +158,11 @@ final class ConnectionEngine {
         return info.availMem / 1048576 + " / " + info.totalMem / 1048576 + " MB bebas";
     }
 
-    private static void row(StringBuilder h, String label, String value) {
-        h.append("<div class='g r'><span>").append(label).append("</span><span>").append(value).append("</span></div>");
-    }
-
-    private void mode(StringBuilder h, int id, String name, String text) {
-        boolean active = turbo() == (id == 1);
-        h.append("<a class='g r' href=kope://mode/").append(id).append("><span><b>").append(name).append("</b><br><small>")
-            .append(text).append("</small></span><span class='p").append(active ? " on'>AKTIF" : "'>PILIH").append("</span></a>");
-    }
-
-    String panel() {
-        StringBuilder h = new StringBuilder("<h3>KOPE CONNECTION ENGINE</h3>");
-        mode(h, 0, "STANDARD · Cepat &amp; Stabil", "Hemat memori dan baterai; tab tersembunyi dijeda.");
-        mode(h, 1, "TURBO MAX · Maximum Performance", "Tab tersembunyi tetap aktif; lebih boros RAM dan baterai.");
-        row(h, "Jaringan", network());
-        row(h, "Perubahan jaringan", String.valueOf(changes));
-        row(h, "Durasi navigasi", navigation < 0 ? "N/A" : navigation + " ms");
-        row(h, "DOM Content Loaded", dom);
-        row(h, "Page load", load);
-        row(h, "Protokol", protocol);
-        row(h, "Navigasi gagal", String.valueOf(failures));
-        row(h, "RAM perangkat", memory());
-        h.append("<a class='g r' href=kope://dns>DNS Pribadi (pengaturan Android) ›</a>"
-            + "<a class='g r' href=kope://reset>Reset mesin koneksi ›</a>");
-        return h.toString();
+    String[][] stats() {
+        String why = limit();
+        return new String[][]{{"Status adaptif", why == null ? "Normal" : why}, {"Jaringan", network()},
+            {"Perubahan jaringan", String.valueOf(changes)}, {"Durasi navigasi", navigation < 0 ? "N/A" : navigation + " ms"},
+            {"DOM Content Loaded", dom}, {"Page load", load}, {"First Contentful Paint", paint}, {"Rincian", detail},
+            {"Protokol", protocol}, {"Permintaan HTTPS", rtt}, {"Navigasi gagal", String.valueOf(failures)}, {"RAM", memory()}};
     }
 }
