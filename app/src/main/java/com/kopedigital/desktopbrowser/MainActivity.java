@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Locale;
+import android.view.animation.OvershootInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.webkit.RenderProcessGoneDetail;
 import java.util.HashSet;
@@ -104,6 +105,7 @@ public class MainActivity extends Activity {
     private final Set<WebView> offline = new HashSet<>();
     private FrameLayout game;
     private boolean nextSecret, deferred, restoring;
+    private final HashMap<WebView, Long> seen = new HashMap<>();
     private final HashMap<WebView, String[]> sleeping = new HashMap<>();
     private View home;
     private static final String[][] SITES = {{"Google", "www.google.com"}, {"YouTube", "youtube.com"},
@@ -222,6 +224,7 @@ public class MainActivity extends Activity {
         flat(bar, "10", () -> current().loadUrl(HOME));
         flat(bar, "11", () -> current().goBack());
         flat(bar, "12", () -> current().goForward());
+        flat(bar, "09", () -> menuAction(10));
         status = text("", 13, Color.WHITE);
         status.setGravity(Gravity.CENTER);
         status.setOnClickListener(v -> siteControls());
@@ -423,7 +426,6 @@ public class MainActivity extends Activity {
             }
             @Override public void onPageCommitVisible(WebView view, String url) {
                 view.setBackgroundColor(isHome(url) ? Color.rgb(15, 23, 42) : Color.WHITE);
-                if (!isHome(url)) slideIn(view, 0, 8);
                 if (on("desktop") && !isHome(url)) view.evaluateJavascript(DESKTOP_VIEWPORT_JS, null);
             }
             @Override public void onPageFinished(WebView view, String url) {
@@ -499,7 +501,11 @@ public class MainActivity extends Activity {
         for (int i = 0; i < tabs.size() - 1; i++) tabs.get(i).setVisibility(View.GONE);
         web.setVisibility(View.VISIBLE);
         if (!deferred) web.loadUrl(url);
-        if (!restoring) appear();
+        if (!restoring) {
+            seen.put(web, System.currentTimeMillis());
+            appear();
+            trim();
+        }
     }
 
     // Jaringan iklan pihak ketiga. Domain iklan Google (AdSense) sengaja TIDAK dimasukkan.
@@ -589,7 +595,8 @@ public class MainActivity extends Activity {
     private Dialog page(String title, LinearLayout body) {
         Dialog d = new Dialog(this, android.R.style.Theme_Material_NoActionBar);
         LinearLayout all = column(0);
-        all.setBackgroundColor(Color.rgb(17, 19, 27));
+        all.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            new int[]{0xFF0C1A44, 0xFF11131C, 0xFF24104A}));
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(10), dp(6), dp(10), dp(6));
@@ -640,6 +647,9 @@ public class MainActivity extends Activity {
         Runnable[] draw = new Runnable[1];
         EditText find = searchBox(body, "Telusuri tab Anda", draw);
         card(body, "01", "Tab baru", null, () -> { d.dismiss(); addTab(HOME); });
+        String resting = prefs().getString("idle", "");
+        if (!resting.isEmpty()) card(body, "04", "(" + resting.split("\n").length + ") tab tidak aktif\nTab yang jarang digunakan",
+            null, () -> { d.dismiss(); showList("idle", "Tab tidak aktif"); });
         LinearLayout grid = column(0);
         body.addView(grid);
         draw[0] = () -> {
@@ -706,7 +716,13 @@ public class MainActivity extends Activity {
                 if (host == null || !(title + url).toLowerCase(Locale.ROOT).contains(query)) continue;
                 String date = p.length > 1 ? new SimpleDateFormat("EEEE, d MMM yyyy", new Locale("id")).format(Long.parseLong(p[0])) : "Sebelumnya";
                 if (!date.equals(day)) head(list, day = date);
-                LinearLayout row = card(list, "04", title + "\n" + host, null, () -> { d.dismiss(); current().loadUrl(url); });
+                LinearLayout row = card(list, "04", title + "\n" + host, null, () -> {
+                    d.dismiss();
+                    if (key.equals("idle")) {
+                        prefs().edit().putString(key, prefs().getString(key, "").replace(line + "\n", "")).apply();
+                        addTab(url);
+                    } else current().loadUrl(url);
+                });
                 row.removeViewAt(0);
                 TextView letter = text(host.replaceFirst("^www\\.", "").substring(0, 1).toUpperCase(Locale.ROOT), 16, Color.WHITE);
                 letter.setGravity(Gravity.CENTER);
@@ -918,7 +934,9 @@ public class MainActivity extends Activity {
         current().setVisibility(View.GONE);
         activeTab = index;
         wake();
+        seen.put(current(), System.currentTimeMillis());
         current().setVisibility(View.VISIBLE);
+        if (!restoring) trim();
         if (!restoring) appear();
         address.setText(shown(current().getUrl()));
         updateStatus(current(), current().getUrl()); renderTabs(); layoutNotch();
@@ -941,12 +959,15 @@ public class MainActivity extends Activity {
         failed.remove(old);
         offline.remove(old);
         sleeping.remove(old);
+        seen.remove(old);
         dropSecret(old);
         old.destroy();
         tabs.remove(activeTab);
         activeTab = Math.max(0, activeTab - 1);
         wake();
+        seen.put(current(), System.currentTimeMillis());
         current().setVisibility(View.VISIBLE);
+        if (!restoring) trim();
         address.setText(shown(current().getUrl()));
         updateStatus(current(), current().getUrl()); renderTabs(); layoutNotch();
     }
@@ -1008,7 +1029,10 @@ public class MainActivity extends Activity {
         View t;
         if (label.matches("\\d\\d")) t = icon(label, 7);
         else { TextView tv = text(label, 18, Color.WHITE); tv.setGravity(Gravity.CENTER); t = tv; }
-        t.setOnClickListener(v -> action.run());
+        t.setOnClickListener(v -> {
+            if (label.equals("09")) v.animate().rotationBy(360f).setDuration(500).start();
+            action.run();
+        });
         press(t);
         parent.addView(t, new LinearLayout.LayoutParams(dp(40), dp(36)));
     }
@@ -1033,9 +1057,12 @@ public class MainActivity extends Activity {
     private void press(View view) {
         view.setOnTouchListener((v, e) -> {
             int act = e.getActionMasked();
-            if (act == MotionEvent.ACTION_DOWN) v.animate().scaleX(0.95f).scaleY(0.95f).setDuration(80).start();
+            if (act == MotionEvent.ACTION_DOWN)
+                v.animate().scaleX(0.88f).scaleY(0.88f).alpha(0.7f).setDuration(90)
+                    .setInterpolator(new DecelerateInterpolator()).start();
             else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL)
-                v.animate().scaleX(1f).scaleY(1f).setDuration(120).start();
+                v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(240)
+                    .setInterpolator(new OvershootInterpolator(3f)).start();
             return false;
         });
     }
@@ -1049,8 +1076,21 @@ public class MainActivity extends Activity {
     }
 
     private void renderTabs() {
-        if (strip == null) return;
+        if (strip == null || restoring) return;
         strip.removeAllViews();
+        TextView first = text("Beranda", 12, Color.WHITE);
+        first.setBackground(round(Color.rgb(30, 90, 200), 10));
+        first.setPadding(dp(14), 0, dp(14), 0);
+        first.setOnClickListener(v -> {
+            for (int i = 0; i < tabs.size(); i++) {
+                WebView w = tabs.get(i);
+                String link = sleeping.containsKey(w) ? sleeping.get(w)[0] : w.getUrl();
+                if (!secret.contains(w) && isHome(link)) { switchTab(i); return; }
+            }
+            addTab(HOME);
+        });
+        press(first);
+        strip.addView(first, new LinearLayout.LayoutParams(-2, dp(36)));
         for (int i = 0; i < tabs.size(); i++) {
             final int n = i;
             WebView w = tabs.get(i);
@@ -1343,7 +1383,6 @@ public class MainActivity extends Activity {
         boolean show = !lost && (web.getUrl() == null || isHome(web.getUrl()));
         game.setVisibility(lost ? View.VISIBLE : View.GONE);
         address.setHint(secret.contains(web) ? "Tab samaran: riwayat tidak disimpan" : "Cari atau ketik alamat web");
-        if (show && home.getVisibility() != View.VISIBLE) slideIn(home, 0, 12);
         home.setVisibility(show ? View.VISIBLE : View.GONE);
         web.setVisibility(show || lost ? View.GONE : View.VISIBLE);
         web.onResume();
@@ -1614,7 +1653,7 @@ public class MainActivity extends Activity {
         restoring = true;
         for (String line : all.split("\n")) {
             String[] p = line.split("\t", -1);
-            if (p.length < 3 || tabs.size() >= 30 || !(p[0].startsWith("https://") || isHome(p[0]))) continue;
+            if (p.length < 3 || !(p[0].startsWith("https://") || isHome(p[0]))) continue;
             deferred = true;
             addTab(p[0]);
             deferred = false;
@@ -1627,12 +1666,66 @@ public class MainActivity extends Activity {
         else switchTab(Math.max(0, Math.min(at, tabs.size() - 1)));
     }
 
+    // Tirai gelap yang memudar menutupi bingkai pertama WebView (penyebab kedip putih).
     private void appear() {
-        View view = home.getVisibility() == View.VISIBLE ? home : current();
-        view.setAlpha(0f);
-        view.setScaleX(0.94f);
-        view.setScaleY(0.94f);
-        view.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(240).start();
+        FrameLayout frame = (FrameLayout) root.getParent();
+        View cover = new View(this);
+        cover.setBackgroundColor(Color.rgb(15, 23, 42));
+        FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(-1, -1);
+        p.topMargin = chrome.getVisibility() == View.VISIBLE ? root.getPaddingTop() + chrome.getHeight() : 0;
+        frame.addView(cover, frame.indexOfChild(fab), p);
+        cover.animate().alpha(0f).setStartDelay(90).setDuration(320).withEndAction(() -> frame.removeView(cover)).start();
+    }
+
+    // Di atas 90 tab, yang paling lama tak dipakai jadi tidak aktif. Maksimal 8 halaman tetap dimuat.
+    private void trim() {
+        boolean moved = false;
+        while (tabs.size() > 90) {
+            WebView old = oldest(false);
+            if (old == null) break;
+            archive(old);
+            moved = true;
+        }
+        int loaded = 0;
+        for (WebView w : tabs) if (!sleeping.containsKey(w) && w.getUrl() != null && !isHome(w.getUrl())) loaded++;
+        WebView idle = loaded > 8 ? oldest(true) : null;
+        if (idle != null) {
+            sleeping.put(idle, new String[]{idle.getUrl(), titleOf(idle)});
+            idle.loadUrl(HOME);
+        }
+        if (moved) renderTabs();
+    }
+
+    private WebView oldest(boolean loadedOnly) {
+        WebView found = null;
+        long best = Long.MAX_VALUE;
+        for (WebView w : tabs) {
+            if (w == current() || secret.contains(w)) continue;
+            if (loadedOnly && (sleeping.containsKey(w) || w.getUrl() == null || isHome(w.getUrl()))) continue;
+            long time = seen.containsKey(w) ? seen.get(w) : 0;
+            if (time < best) { best = time; found = w; }
+        }
+        return found;
+    }
+
+    private void archive(WebView web) {
+        String[] saved = sleeping.get(web);
+        String url = saved != null ? saved[0] : web.getUrl();
+        if (url != null && url.startsWith("https://")) {
+            String all = System.currentTimeMillis() + "\t" + url + "\t" + titleOf(web).replaceAll("\\s+", " ") + "\n"
+                + prefs().getString("idle", "");
+            prefs().edit().putString("idle", all).apply();
+        }
+        if (tabs.indexOf(web) < activeTab) activeTab--;
+        tabs.remove(web);
+        sleeping.remove(web);
+        seen.remove(web);
+        thumbs.remove(web);
+        groups.remove(web);
+        offline.remove(web);
+        failed.remove(web);
+        root.removeView(web);
+        web.destroy();
     }
 
     @Override protected void onPause() {
