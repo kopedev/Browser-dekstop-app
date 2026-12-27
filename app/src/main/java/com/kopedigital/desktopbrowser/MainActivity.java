@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Locale;
+import android.view.animation.DecelerateInterpolator;
 import android.webkit.RenderProcessGoneDetail;
 import java.util.HashSet;
 import java.util.Set;
@@ -161,7 +162,7 @@ public class MainActivity extends Activity {
     private TextView text(String value, int size, int color) {
         TextView t = new TextView(this);
         t.setText(value); t.setTextSize(size); t.setTextColor(color);
-        t.setGravity(Gravity.CENTER);
+        t.setGravity(Gravity.CENTER_VERTICAL);
         return t;
     }
 
@@ -277,16 +278,24 @@ public class MainActivity extends Activity {
     }
 
     @SuppressWarnings("deprecation")
-    private void immersive() {
+    private void immersive() { immersive(getWindow()); }
+
+    @SuppressWarnings("deprecation")
+    private void immersive(Window window) {
+        if (Build.VERSION.SDK_INT >= 28) {
+            WindowManager.LayoutParams lp = window.getAttributes();
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            window.setAttributes(lp);
+        }
         if (Build.VERSION.SDK_INT >= 30) {
-            getWindow().setDecorFitsSystemWindows(false);
-            WindowInsetsController bars = getWindow().getInsetsController();
+            window.setDecorFitsSystemWindows(false);
+            WindowInsetsController bars = window.getInsetsController();
             if (bars != null) {
                 bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
                 bars.hide(WindowInsets.Type.systemBars());
             }
         } else {
-            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
+            window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
                 | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                 | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
         }
@@ -414,6 +423,7 @@ public class MainActivity extends Activity {
             }
             @Override public void onPageCommitVisible(WebView view, String url) {
                 view.setBackgroundColor(isHome(url) ? Color.rgb(15, 23, 42) : Color.WHITE);
+                if (!isHome(url)) slideIn(view, 0, 8);
                 if (on("desktop") && !isHome(url)) view.evaluateJavascript(DESKTOP_VIEWPORT_JS, null);
             }
             @Override public void onPageFinished(WebView view, String url) {
@@ -594,6 +604,12 @@ public class MainActivity extends Activity {
         all.addView(scroll);
         d.setContentView(all);
         d.show();
+        Window window = d.getWindow();
+        window.setLayout(-1, -1);
+        window.setBackgroundDrawable(new ColorDrawable(Color.rgb(17, 19, 27)));
+        immersive(window);
+        all.setPadding(cut[0], 0, cut[2], 0);
+        slideIn(all, 48, 0);
         return d;
     }
 
@@ -661,6 +677,8 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
                 p.setMargins(dp(6), dp(6), dp(6), dp(6));
                 line.addView(cell, p);
+                press(cell);
+                slideIn(cell, 0, 24);
             }
             while (n++ % 3 != 0) line.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
         };
@@ -760,6 +778,8 @@ public class MainActivity extends Activity {
         d.getWindow().setBackgroundDrawable(new ColorDrawable(0));
         d.getWindow().setGravity(Gravity.TOP);
         d.show();
+        immersive(d.getWindow());
+        slideIn(scroll, 0, -60);
         d.getWindow().setLayout(dp(480), -2);
     }
 
@@ -989,10 +1009,36 @@ public class MainActivity extends Activity {
         if (label.matches("\\d\\d")) t = icon(label, 7);
         else { TextView tv = text(label, 18, Color.WHITE); tv.setGravity(Gravity.CENTER); t = tv; }
         t.setOnClickListener(v -> action.run());
+        press(t);
         parent.addView(t, new LinearLayout.LayoutParams(dp(40), dp(36)));
     }
 
-    private void toggleBar() { chrome.setVisibility(chrome.getVisibility() == View.GONE ? View.VISIBLE : View.GONE); }
+    private void toggleBar() {
+        if (chrome.getVisibility() == View.GONE) {
+            chrome.setVisibility(View.VISIBLE);
+            slideIn(chrome, 0, -40);
+        } else chrome.animate().alpha(0f).translationY(-chrome.getHeight()).setDuration(200)
+            .withEndAction(() -> chrome.setVisibility(View.GONE)).start();
+    }
+
+    private void slideIn(View view, int x, int y) {
+        view.setAlpha(0f);
+        view.setTranslationX(dp(x));
+        view.setTranslationY(dp(y));
+        view.animate().alpha(1f).translationX(0f).translationY(0f).setDuration(260)
+            .setInterpolator(new DecelerateInterpolator()).start();
+    }
+
+    // Efek tombol mengecil saat ditekan.
+    private void press(View view) {
+        view.setOnTouchListener((v, e) -> {
+            int act = e.getActionMasked();
+            if (act == MotionEvent.ACTION_DOWN) v.animate().scaleX(0.95f).scaleY(0.95f).setDuration(80).start();
+            else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL)
+                v.animate().scaleX(1f).scaleY(1f).setDuration(120).start();
+            return false;
+        });
+    }
 
     private void layoutNotch() {
         if (chrome == null || findRow == null) return;
@@ -1113,6 +1159,7 @@ public class MainActivity extends Activity {
             row.addView(label);
             row.setPadding(dp(12), 0, dp(12), 0);
             row.setOnClickListener(v -> { d.dismiss(); menuAction(Integer.parseInt(part[2])); });
+            press(row);
             list.addView(row, new LinearLayout.LayoutParams(dp(280), -2));
         }
         ScrollView scroll = new ScrollView(this);
@@ -1121,6 +1168,8 @@ public class MainActivity extends Activity {
         d.getWindow().setBackgroundDrawable(new ColorDrawable(0));
         d.getWindow().setGravity(Gravity.END | Gravity.TOP);
         d.show();
+        immersive(d.getWindow());
+        slideIn(scroll, 0, -28);
     }
 
     private static String mb(long bytes) { return String.format(Locale.US, "%.1f MB", bytes / 1048576.0); }
@@ -1140,6 +1189,7 @@ public class MainActivity extends Activity {
         TextView button = text(label, 14, Color.rgb(122, 184, 255));
         button.setPadding(dp(12), dp(10), dp(12), dp(10));
         button.setOnClickListener(v -> run.run());
+        press(button);
         row.addView(button);
     }
 
@@ -1293,6 +1343,7 @@ public class MainActivity extends Activity {
         boolean show = !lost && (web.getUrl() == null || isHome(web.getUrl()));
         game.setVisibility(lost ? View.VISIBLE : View.GONE);
         address.setHint(secret.contains(web) ? "Tab samaran: riwayat tidak disimpan" : "Cari atau ketik alamat web");
+        if (show && home.getVisibility() != View.VISIBLE) slideIn(home, 0, 12);
         home.setVisibility(show ? View.VISIBLE : View.GONE);
         web.setVisibility(show || lost ? View.GONE : View.VISIBLE);
         web.onResume();
@@ -1343,12 +1394,13 @@ public class MainActivity extends Activity {
             new Thread(() -> {
                 try (InputStream in = new URL(source).openStream()) {
                     android.graphics.Bitmap bitmap = BitmapFactory.decodeStream(in);
-                    runOnUiThread(() -> image.setImageBitmap(bitmap));
+                    runOnUiThread(() -> { image.setImageBitmap(bitmap); slideIn(image, 0, 6); });
                 } catch (Exception ignored) {}
             }).start();
             tile.addView(image, new LinearLayout.LayoutParams(dp(42), dp(42)));
             tile.addView(text(site[0], 11, Color.WHITE), new LinearLayout.LayoutParams(-2, -2));
             tile.setOnClickListener(v -> current().loadUrl("https://" + site[1]));
+            press(tile);
             tiles.addView(tile, new LinearLayout.LayoutParams(dp(66), -2));
         }
         col.addView(tiles, new LinearLayout.LayoutParams(-2, -2));
@@ -1379,6 +1431,7 @@ public class MainActivity extends Activity {
         if (value != null) row.addView(text(value, 13, Color.rgb(122, 170, 255)));
         if (action != null) {
             row.setOnClickListener(v -> action.run());
+            press(row);
             row.addView(text("  ›", 22, Color.rgb(150, 175, 255)));
         }
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
