@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Locale;
+import android.view.animation.AccelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.webkit.RenderProcessGoneDetail;
@@ -141,6 +142,10 @@ public class MainActivity extends Activity {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) ProfileStore.getInstance().deleteProfile(SECRET);
         } catch (Exception ignored) {}
         buildUi();
+        // Pengguna baru: belum pernah menekan Lanjutkan dan belum punya data.
+        boolean fresh = !prefs().getBoolean("welcomed", false) && (prefs().getBoolean("newuser", false)
+            || prefs().getString("tabs", "").isEmpty() && prefs().getString("history", "").isEmpty());
+        if (fresh) prefs().edit().putBoolean("newuser", true).apply();
         restoreTabs();
         openIntent(getIntent());
         AppFiles.checkUpdate(this);
@@ -151,10 +156,7 @@ public class MainActivity extends Activity {
                 web.reload();
             }
         });
-        String need = Build.VERSION.SDK_INT >= 33 ? android.Manifest.permission.POST_NOTIFICATIONS
-            : Build.VERSION.SDK_INT < 29 ? android.Manifest.permission.WRITE_EXTERNAL_STORAGE : null;
-        if (need != null && checkSelfPermission(need) != PackageManager.PERMISSION_GRANTED)
-            requestPermissions(new String[]{need}, 3);
+        if (fresh) welcome(); else askStartPermissions();
     }
 
     private int dp(float v) {
@@ -1667,6 +1669,94 @@ public class MainActivity extends Activity {
     }
 
     // Tirai gelap yang memudar menutupi bingkai pertama WebView (penyebab kedip putih).
+    private void askStartPermissions() {
+        String need = Build.VERSION.SDK_INT >= 33 ? android.Manifest.permission.POST_NOTIFICATIONS
+            : Build.VERSION.SDK_INT < 29 ? android.Manifest.permission.WRITE_EXTERNAL_STORAGE : null;
+        if (need != null && checkSelfPermission(need) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{need}, 3);
+    }
+
+    private void paragraph(LinearLayout box, String value, boolean heading) {
+        TextView t = text(value, heading ? 16 : 14, heading ? Color.rgb(130, 185, 255) : Color.rgb(222, 230, 245));
+        if (heading) t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setLineSpacing(0, 1.3f);
+        t.setPadding(0, heading ? dp(12) : dp(4), 0, dp(4));
+        box.addView(t);
+    }
+
+    private void welcome() {
+        FrameLayout frame = (FrameLayout) root.getParent();
+        FrameLayout screen = new FrameLayout(this);
+        screen.setClickable(true);
+        ImageView back = icon("home_bg.jpg", 0);
+        back.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        screen.addView(back, new FrameLayout.LayoutParams(-1, -1));
+        View shade = new View(this);
+        shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[]{0x88050A1E, 0xEE080C1C}));
+        screen.addView(shade, new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(48), dp(18), dp(48), dp(18));
+
+        LinearLayout left = column(0);
+        left.setGravity(Gravity.CENTER_HORIZONTAL);
+        ImageView logo = icon("logo.png", 0);
+        left.addView(logo, new LinearLayout.LayoutParams(dp(108), dp(108)));
+        TextView hello = text("Selamat datang di\nKope Browser Desktop", 23, Color.WHITE);
+        hello.setTypeface(Typeface.DEFAULT_BOLD);
+        hello.setGravity(Gravity.CENTER);
+        hello.setPadding(0, dp(14), 0, dp(4));
+        left.addView(hello, new LinearLayout.LayoutParams(-2, -2));
+        TextView maker = text("Kope Digital Technology", 13, Color.rgb(150, 190, 255));
+        left.addView(maker, new LinearLayout.LayoutParams(-2, -2));
+        row.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
+
+        LinearLayout info = column(dp(20));
+        GradientDrawable glass = round(Color.argb(170, 14, 24, 56), 22);
+        glass.setStroke(dp(1), Color.argb(120, 90, 160, 255));
+        info.setBackground(glass);
+        paragraph(info, "Kope Desktop Browser adalah aplikasi browser Android yang dirancang untuk menghadirkan pengalaman menjelajah internet dengan tampilan dan nuansa browser desktop langsung dari perangkat mobile.", false);
+        paragraph(info, "Apa itu Kope Desktop Browser?", true);
+        paragraph(info, "Kope Desktop Browser merupakan browser yang mengutamakan kenyamanan, fleksibilitas, dan pengalaman browsing modern. Pengguna dapat membuka berbagai situs web melalui koneksi HTTPS dengan tampilan antarmuka bergaya desktop.", false);
+        paragraph(info, "Aplikasi ini dirancang untuk pengguna yang menginginkan pengalaman menjelajah internet lebih luas dan praktis. Ringan tetapi berkualitas.", false);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(info);
+        LinearLayout right = column(0);
+        right.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        TextView next = text("Lanjutkan", 16, Color.WHITE);
+        next.setTypeface(Typeface.DEFAULT_BOLD);
+        next.setGravity(Gravity.CENTER);
+        GradientDrawable pill = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[]{0xFF1E6BFF, 0xFF00B8F0});
+        pill.setCornerRadius(dp(26));
+        next.setBackground(pill);
+        LinearLayout.LayoutParams wide = new LinearLayout.LayoutParams(-1, dp(50));
+        wide.setMargins(0, dp(12), 0, 0);
+        right.addView(next, wide);
+        row.addView(right, new LinearLayout.LayoutParams(0, -1, 1.4f));
+        screen.addView(row, new FrameLayout.LayoutParams(-1, -1));
+        frame.addView(screen, new FrameLayout.LayoutParams(-1, -1));
+
+        // Animasi masuk berurutan.
+        View[] order = {logo, hello, maker, info, next};
+        for (int i = 0; i < order.length; i++) {
+            View view = order[i];
+            view.setAlpha(0f);
+            view.setTranslationY(dp(32));
+            view.setScaleX(0.9f);
+            view.setScaleY(0.9f);
+            view.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setStartDelay(200 + i * 140L).setDuration(560)
+                .setInterpolator(new OvershootInterpolator(1.4f)).start();
+        }
+        press(next);
+        next.setOnClickListener(v -> {
+            next.setEnabled(false);
+            prefs().edit().putBoolean("welcomed", true).remove("newuser").apply();
+            screen.animate().alpha(0f).scaleX(1.1f).scaleY(1.1f).setDuration(450)
+                .setInterpolator(new AccelerateInterpolator())
+                .withEndAction(() -> { frame.removeView(screen); askStartPermissions(); }).start();
+        });
+    }
+
     private void appear() {
         FrameLayout frame = (FrameLayout) root.getParent();
         View cover = new View(this);
