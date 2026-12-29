@@ -1,1 +1,7 @@
-<resources><color name="ic_bg">#04103F</color></resources>
+<resources>
+    <color name="ic_bg">#04103F</color>
+    <color name="window">#0F172A</color>
+    <color name="address">#0C1A3A</color>
+    <color name="accent">#82B9FF</color>
+    <color name="body">#DEE6F5</color>
+</resources>

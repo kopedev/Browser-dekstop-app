@@ -1,0 +1,32 @@
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/main_frame" android:layout_width="match_parent" android:layout_height="match_parent">
+<LinearLayout android:id="@+id/main_root" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:background="@color/window">
+<LinearLayout android:id="@+id/chrome" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
+<LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content">
+<HorizontalScrollView android:layout_width="0dp" android:layout_height="@dimen/button_height" android:layout_weight="1">
+<LinearLayout android:id="@+id/tab_strip" android:layout_width="wrap_content" android:layout_height="match_parent"/>
+</HorizontalScrollView>
+<TextView android:id="@+id/btn_minimize" android:layout_width="@dimen/button_width" android:layout_height="@dimen/button_height" android:gravity="center" android:text="—" android:textColor="#FFFFFF" android:textSize="18sp"/>
+<ImageView android:id="@+id/btn_full" android:layout_width="@dimen/button_width" android:layout_height="@dimen/button_height" android:padding="@dimen/button_padding" android:src="@drawable/ic_full" android:contentDescription="@null"/>
+<TextView android:id="@+id/btn_close" android:layout_width="@dimen/button_width" android:layout_height="@dimen/button_height" android:gravity="center" android:text="✕" android:textColor="#FFFFFF" android:textSize="18sp"/>
+</LinearLayout>
+<LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+<ImageView android:id="@+id/btn_home" android:layout_width="@dimen/button_width" android:layout_height="@dimen/button_height" android:padding="@dimen/button_padding" android:src="@drawable/ic_home" android:contentDescription="@null"/>
+<ImageView android:id="@+id/btn_back" android:layout_width="@dimen/button_width" android:layout_height="@dimen/button_height" android:padding="@dimen/button_padding" android:src="@drawable/ic_back" android:contentDescription="@null"/>
+<ImageView android:id="@+id/btn_forward" android:layout_width="@dimen/button_width" android:layout_height="@dimen/button_height" android:padding="@dimen/button_padding" android:src="@drawable/ic_forward" android:contentDescription="@null"/>
+<ImageView android:id="@+id/btn_reload" android:layout_width="@dimen/button_width" android:layout_height="@dimen/button_height" android:padding="@dimen/button_padding" android:src="@drawable/ic_reload" android:contentDescription="@null"/>
+<LinearLayout android:layout_width="0dp" android:layout_height="38dp" android:layout_weight="1" android:background="@drawable/bg_address">
+<TextView android:id="@+id/status" android:layout_width="32dp" android:layout_height="match_parent" android:gravity="center" android:textColor="#FFFFFF" android:textSize="13sp"/>
+<EditText android:id="@+id/address" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="@null" android:hint="@string/address_hint" android:textColor="#FFFFFF" android:textColorHint="#888888" android:textSize="14sp" android:singleLine="true" android:inputType="text" android:imeOptions="actionGo|flagNoExtractUi"/>
+</LinearLayout>
+<ImageView android:id="@+id/btn_bookmark" android:layout_width="@dimen/button_width" android:layout_height="@dimen/button_height" android:padding="@dimen/button_padding" android:src="@drawable/ic_bookmark" android:contentDescription="@null"/>
+<ImageView android:id="@+id/btn_download" android:layout_width="@dimen/button_width" android:layout_height="@dimen/button_height" android:padding="@dimen/button_padding" android:src="@drawable/ic_download" android:contentDescription="@null"/>
+</LinearLayout>
+</LinearLayout>
+<LinearLayout android:id="@+id/find_row" android:layout_width="match_parent" android:layout_height="wrap_content" android:visibility="gone">
+<EditText android:id="@+id/find_query" android:layout_width="0dp" android:layout_height="46dp" android:layout_weight="1" android:hint="@string/find_hint" android:textColor="#FFFFFF" android:textColorHint="#888888" android:textSize="14sp" android:singleLine="true" android:inputType="text" android:imeOptions="flagNoExtractUi"/>
+<TextView android:id="@+id/find_next" android:layout_width="56dp" android:layout_height="@dimen/button_height" android:gravity="center" android:text="▼" android:textColor="#FFFFFF" android:textSize="18sp"/>
+<TextView android:id="@+id/find_close" android:layout_width="56dp" android:layout_height="@dimen/button_height" android:gravity="center" android:text="✕" android:textColor="#FFFFFF" android:textSize="18sp"/>
+</LinearLayout>
+</LinearLayout>
+<ProgressBar android:id="@+id/spinner" android:layout_width="52dp" android:layout_height="52dp" android:layout_gravity="center" android:visibility="gone"/>
+</FrameLayout>

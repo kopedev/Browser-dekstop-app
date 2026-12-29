@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">Kope Desktop Browser</string>
+    <string name="address_hint">Cari atau ketik alamat web</string>
+    <string name="find_hint">Cari di halaman</string>
+    <string name="welcome_title">Selamat datang di\nKope Browser Desktop</string>
+    <string name="developer">Kope Digital Technology</string>
+    <string name="welcome_intro">Kope Desktop Browser adalah aplikasi browser Android yang dirancang untuk menghadirkan pengalaman menjelajah internet dengan tampilan dan nuansa browser desktop langsung dari perangkat mobile.</string>
+    <string name="welcome_question">Apa itu Kope Desktop Browser?</string>
+    <string name="welcome_about">Kope Desktop Browser merupakan browser yang mengutamakan kenyamanan, fleksibilitas, dan pengalaman browsing modern. Pengguna dapat membuka berbagai situs web melalui koneksi HTTPS dengan tampilan antarmuka bergaya desktop.</string>
+    <string name="welcome_audience">Aplikasi ini dirancang untuk pengguna yang menginginkan pengalaman menjelajah internet lebih luas dan praktis. Ringan tetapi berkualitas.</string>
+    <string name="welcome_continue">Lanjutkan</string>
+</resources>

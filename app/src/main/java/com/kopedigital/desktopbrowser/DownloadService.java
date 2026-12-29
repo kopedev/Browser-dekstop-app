@@ -22,7 +22,7 @@ public class DownloadService extends Service {
 
     static final class Task {
         long id, total = -1, speed, last;
-        String url, name, mime, agent, tag = "", uri = "", error = "";
+        String url, name, mime, agent, tag = "", uri = "", error = "", referer = "";
         boolean ranges;
         long[] done;
         volatile int state, run;
@@ -54,6 +54,7 @@ public class DownloadService extends Service {
                 t.name = o.getString("name");
                 t.mime = o.getString("mime");
                 t.agent = o.getString("agent");
+                t.referer = o.optString("referer");
                 t.tag = o.getString("tag");
                 t.uri = o.getString("uri");
                 t.ranges = o.getBoolean("ranges");
@@ -77,14 +78,14 @@ public class DownloadService extends Service {
                 StringBuilder parts = new StringBuilder();
                 if (t.done != null) for (long d : t.done) parts.append(parts.length() > 0 ? "," : "").append(d);
                 all.put(new JSONObject().put("id", t.id).put("total", t.total).put("url", t.url).put("name", t.name)
-                    .put("mime", t.mime).put("agent", t.agent).put("tag", t.tag).put("uri", t.uri)
+                    .put("mime", t.mime).put("agent", t.agent).put("referer", t.referer).put("tag", t.tag).put("uri", t.uri)
                     .put("ranges", t.ranges).put("state", t.state).put("done", parts.toString()));
             }
             out.write(all.toString().getBytes("UTF-8"));
         } catch (Exception ignored) {}
     }
 
-    static void add(Context context, String url, String name, String mime, String agent) {
+    static void add(Context context, String url, String name, String mime, String agent, String referer) {
         load(context);
         Task t = new Task();
         t.id = System.currentTimeMillis();
@@ -92,8 +93,26 @@ public class DownloadService extends Service {
         t.name = name;
         t.mime = mime;
         t.agent = agent;
+        t.referer = referer;
         TASKS.add(0, t);
         resume(context, t);
+    }
+
+    static void addFile(Context context, File file, String name, String mime) throws IOException {
+        load(context);
+        Task t = new Task();
+        t.id = System.currentTimeMillis();
+        t.url = "";
+        t.name = name;
+        t.mime = mime;
+        t.agent = "";
+        t.total = file.length();
+        t.done = new long[]{t.total};
+        if (!file.renameTo(part(t))) throw new IOException("Gagal memindahkan file");
+        publish(t);
+        t.state = DONE;
+        TASKS.add(0, t);
+        save();
     }
 
     static void resume(Context context, Task t) {
@@ -151,6 +170,10 @@ public class DownloadService extends Service {
             c.setReadTimeout(20000);
             c.setRequestProperty("User-Agent", t.agent);
             c.setRequestProperty("Accept-Encoding", "identity");
+            // Banyak server menolak unduhan tanpa Referer; ke domain lain hanya dikirim alamat situsnya.
+            String host = t.referer.isEmpty() ? null : Uri.parse(t.referer).getHost();
+            if (host != null) c.setRequestProperty("Referer",
+                host.equals(new URL(address).getHost()) ? t.referer : "https://" + host + "/");
             String cookie = CookieManager.getInstance().getCookie(address);
             if (cookie != null) c.setRequestProperty("Cookie", cookie);
             if (range != null) {
@@ -173,6 +196,13 @@ public class DownloadService extends Service {
         String range = c.getHeaderField("Content-Range");
         String length = c.getHeaderField("Content-Length");
         t.ranges = code == 206 && range != null && range.matches("bytes 0-0/\\d+");
+        if (!t.ranges && code != 200) {
+            // Server menolak pengecekan bertahap: minta file biasa.
+            c.disconnect();
+            c = open(t, null);
+            code = c.getResponseCode();
+            length = c.getHeaderField("Content-Length");
+        }
         if (t.ranges) t.total = Long.parseLong(range.substring(range.indexOf('/') + 1));
         else if (code == 200) t.total = length == null ? -1 : Long.parseLong(length);
         else throw new IOException("HTTP " + code);

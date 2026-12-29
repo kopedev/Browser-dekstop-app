@@ -1,0 +1,5 @@
+<resources>
+    <dimen name="button_width">40dp</dimen>
+    <dimen name="button_height">36dp</dimen>
+    <dimen name="button_padding">7dp</dimen>
+</resources>
